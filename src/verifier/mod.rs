@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod beam;
 pub mod flip;
 pub mod guard;
 pub mod meta;
@@ -8,6 +9,7 @@ pub mod stats;
 pub mod topo;
 
 use engine::ReductionEngine;
+use beam::BeamSearch;
 use flip::FlipManager;
 use guard::SizeGuard;
 use meta::ReductionMeta;
@@ -58,6 +60,42 @@ pub struct ReductionState {
     pub flip_manager: Option<FlipManager>,
     pub global_seq: Vec<VarId>,
     pub poly_sizes: Vec<usize>,
+}
+
+pub fn build_occurrence_stats(candidates: &[VarId], poly: &Polynomial) -> Vec<(VarId, u32)> {
+    let mut stats: Vec<(_, u32)> = candidates.iter().map(|&v| (v, 0)).collect();
+    stats.sort_by_key(|(v, _)| *v);
+
+    let min_q = stats.first().unwrap().0;
+    let max_q = stats.last().unwrap().0;
+
+    for term in poly.terms.keys() {
+        let vars = term.vars();
+        if vars.is_empty() || *vars.last().unwrap() < min_q {
+            continue;
+        }
+        if vars[0] > max_q {
+            break;
+        }
+
+        let (mut i, mut j) = (0, 0);
+        while i < stats.len() && j < vars.len() {
+            let target = stats[i].0;
+            let current = vars[j];
+
+            if target == current {
+                stats[i].1 += 1;
+                i += 1;
+                j += 1;
+            } else if current < target {
+                j += 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    stats
 }
 
 // map half adder outputs to negative to make the reduction faster
@@ -497,7 +535,7 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
         var_domain: match cfg.mode {
             ReductionMode::BFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
             ReductionMode::DFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).dfs())),
-            ReductionMode::Random | ReductionMode::Heuristic => {
+            ReductionMode::Random | ReductionMode::Heuristic | ReductionMode::Beam => {
                 Domain::Topo(TopoVar::new(final_adj))
             }
         },
@@ -509,23 +547,34 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
         global_seq: Vec::new(),
     };
 
-    let mut main_policy: Box<dyn ReductionPolicy> = match cfg.mode {
-        ReductionMode::BFS | ReductionMode::DFS => Box::new(DefaultPolicy {}),
-        ReductionMode::Random => Box::new(RandomPolicy {}),
-        ReductionMode::Heuristic => Box::new(LazyGreedyPolicy::new(
+    let state = match cfg.mode {
+        ReductionMode::Beam => BeamSearch::new(
             cfg.no_size_sort,
             cfg.max_ratio,
             cfg.abort_ratio,
-        )),
+            cfg.beam_width,
+        ).run(&main_ctx, main_state, Some(stats), Some(cfg.size_limit))?,
+        _ => {
+            let mut main_policy: Box<dyn ReductionPolicy> = match cfg.mode {
+                ReductionMode::BFS | ReductionMode::DFS => Box::new(DefaultPolicy {}),
+                ReductionMode::Random => Box::new(RandomPolicy {}),
+                ReductionMode::Heuristic => Box::new(LazyGreedyPolicy::new(
+                    cfg.no_size_sort,
+                    cfg.max_ratio,
+                    cfg.abort_ratio,
+                )),
+                ReductionMode::Beam => unreachable!(),
+            };
+            let engine = ReductionEngine::new(
+                "MAIN",
+                &main_ctx,
+                main_state,
+                Some(stats),
+                Some(cfg.size_limit),
+            );
+            engine.run(&mut *main_policy)?
+        }
     };
-    let engine = ReductionEngine::new(
-        "MAIN",
-        &main_ctx,
-        main_state,
-        Some(stats),
-        Some(cfg.size_limit),
-    );
-    let state = engine.run(&mut *main_policy)?;
 
     if let Some(out_path) = &cfg.meta_file {
         ReductionMeta::new(&vars, &state.global_seq, &state.poly_sizes).write_json(out_path)?;

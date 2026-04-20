@@ -9,6 +9,7 @@ pub enum ReductionMode {
     BFS,
     Random,
     Heuristic,
+    Beam,
 }
 
 #[derive(Clone, Debug, ValueEnum)]
@@ -77,6 +78,13 @@ pub struct Config {
         help = "Whether to eliminate the size of the polynomial in the sort of candidate variables"
     )]
     pub no_size_sort: bool,
+
+    #[arg(
+        long,
+        default_value_t = 2,
+        help = "Beam width used when reduction mode is beam"
+    )]
+    pub beam_width: usize,
 
     #[arg(short, long, value_enum, default_value_t = ReductionMode::Heuristic, help = "Reduction mode")]
     pub mode: ReductionMode,

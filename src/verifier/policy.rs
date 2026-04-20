@@ -1,4 +1,4 @@
-use super::{ReductionEngine, ReductionState, SizeGuard, Substitution, VarDomain};
+use super::{ReductionEngine, ReductionState, SizeGuard, Substitution, VarDomain, build_occurrence_stats};
 use crate::{
     Result,
     bipoly::{Polynomial, VarId},
@@ -139,38 +139,7 @@ impl LazyGreedyPolicy {
         poly: &Polynomial,
         substitutions: &HashMap<VarId, Substitution>,
     ) -> Vec<VarId> {
-        let mut stats: Vec<(_, u32)> = candidates.iter().map(|&v| (v, 0)).collect();
-        stats.sort_by_key(|(v, _)| *v);
-
-        let min_q = stats.first().unwrap().0;
-        let max_q = stats.last().unwrap().0;
-
-        for term in poly.terms.keys() {
-            let vars = term.vars();
-            if vars.is_empty() || *vars.last().unwrap() < min_q {
-                continue;
-            }
-            if vars[0] > max_q {
-                break;
-            }
-
-            let (mut i, mut j) = (0, 0);
-            while i < stats.len() && j < vars.len() {
-                let target = stats[i].0;
-                let current = vars[j];
-
-                if target == current {
-                    stats[i].1 += 1;
-                    i += 1;
-                    j += 1;
-                } else if current < target {
-                    j += 1;
-                } else {
-                    i += 1;
-                }
-            }
-        }
-
+        let mut stats = build_occurrence_stats(candidates, poly);
         stats.sort_by_key(|(v, count)| {
             let count = if self.no_size_sort {
                 *count

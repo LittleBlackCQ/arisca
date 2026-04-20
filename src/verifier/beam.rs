@@ -3,6 +3,7 @@ use super::{
     build_occurrence_stats,
 };
 use crate::Result;
+use crate::config::BeamConfig;
 use crate::verifier::topo::VarDomain;
 
 use log::debug;
@@ -15,12 +16,12 @@ pub struct BeamSearch {
 }
 
 impl BeamSearch {
-    pub fn new(no_size_sort: bool, max_ratio: f64, abort_ratio: usize, beam_width: usize) -> Self {
+    pub fn new(config: BeamConfig) -> Self {
         Self {
-            no_size_sort,
-            max_ratio,
-            abort_ratio,
-            beam_width,
+            no_size_sort: config.search.no_size_sort,
+            max_ratio: config.search.max_ratio,
+            abort_ratio: config.search.abort_ratio,
+            beam_width: config.beam_width,
         }
     }
 

@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, ReductionConfig};
 use crate::{
     Result,
     bipoly::Polynomial,
@@ -6,60 +6,59 @@ use crate::{
     verifier::{ReductionStats, verify},
 };
 use clap::Parser;
-
-use log::info;
+use log::{error, info};
 use std::{
-    ffi::OsString,
+    collections::BTreeMap,
     sync::{Arc, mpsc},
     thread::spawn,
 };
+
+const PORTFOLIO_CONFIG: &str = include_str!("portfolio.toml");
+
+type WorkerMap = BTreeMap<String, String>;
+type PortfolioProfiles = BTreeMap<String, WorkerMap>;
+
+#[derive(Parser, Debug, Clone)]
+struct WorkerArgs {
+    #[arg(long, default_value_t = false)]
+    flip: bool,
+
+    #[arg(long, default_value_t = false)]
+    delay: bool,
+
+    #[command(subcommand)]
+    reduction: ReductionConfig,
+}
 
 pub struct Portfolio {
     configs: Vec<(String, Config)>,
 }
 
 impl Portfolio {
-    pub fn new(_cfg: Config) -> Self {
-        let mut configs = Vec::new();
-        let mut id = 0;
-
-        info!(
-            "Base args: {:?}",
-            std::env::args().skip(2).collect::<Vec<String>>().join(" ")
-        );
-        let base_args: Vec<OsString> = std::env::args_os().collect();
-        let mut add_config = |args: &str| {
-            let worker_name = format!("Worker{id}");
-            info!("{} with args: {:?}", worker_name, args);
-            id += 1;
-            let mut arg_vec: Vec<OsString> = base_args.clone();
-            for arg in args.split_whitespace() {
-                arg_vec.push(arg.into());
-            }
-            match Config::try_parse_from(arg_vec) {
-                Ok(mut cfg) => {
-                    cfg.portfolio = false;
-                    configs.push((worker_name, cfg));
-                }
-                Err(e) => {
-                    e.exit();
-                }
-            }
+    pub fn new(cfg: Config) -> Result<Self> {
+        let profiles = load_profiles()?;
+        let profile = match &cfg.reduction {
+            ReductionConfig::Portfolio(portfolio) => portfolio.profile.as_str(),
+            _ => return Err("Portfolio::new called without portfolio reduction mode".into()),
         };
-        add_config("-m heuristic -r 9");
-        add_config("-m heuristic");
-        add_config("-m heuristic --flip");
-        add_config("-m heuristic --flip -r 10");
-        add_config("-m heuristic --max-ratio 0.1 --flip -r 10");
-        add_config("-m bfs");
-        add_config("-m dfs");
-        add_config("-m heuristic -r 10 --delay");
-        add_config("-m heuristic -r 10 --delay --flip");
+        let workers = profiles
+            .get(profile)
+            .ok_or_else(|| format!("Portfolio profile {:?} not found.", profile))?;
 
-        Self {
-            // base_config: cfg,
-            configs: configs,
+        let mut configs = Vec::new();
+        for (worker_name, args) in workers {
+            info!("{} with args: {:?}", worker_name, args);
+            let worker_args = parse_worker_args(args)
+                .map_err(|err| format!("Failed to parse worker {:?}: {err}", worker_name))?;
+
+            let mut worker_cfg = cfg.clone();
+            worker_cfg.flip = worker_args.flip;
+            worker_cfg.delay = worker_args.delay;
+            worker_cfg.reduction = worker_args.reduction;
+            configs.push((worker_name.clone(), worker_cfg));
         }
+
+        Ok(Self { configs })
     }
 
     pub fn run(self, circuit: Arc<Circuit>) -> Result<(Polynomial, ReductionStats, String)> {
@@ -104,6 +103,16 @@ impl Portfolio {
     }
 }
 
+fn load_profiles() -> Result<PortfolioProfiles> {
+    Ok(toml::from_str(PORTFOLIO_CONFIG)?)
+}
+
+fn parse_worker_args(args: &str) -> Result<WorkerArgs> {
+    let mut argv = vec!["portfolio-worker".to_string()];
+    argv.extend(args.split_whitespace().map(str::to_string));
+    Ok(WorkerArgs::try_parse_from(argv)?)
+}
+
 pub fn portfolio_main(
     circuit: Circuit,
     cfg: Config,
@@ -111,13 +120,16 @@ pub fn portfolio_main(
 ) -> Result<Polynomial> {
     info!("Starting portfolio...");
     let shared_circuit = Arc::new(circuit);
-    let portfolio = Portfolio::new(cfg);
+    let portfolio = Portfolio::new(cfg)?;
     match portfolio.run(shared_circuit) {
         Ok((poly, new_stats, name)) => {
             info!("{} finished first.", name);
             *stats = new_stats;
             Ok(poly)
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            error!("Portfolio failed: {:?}", e);
+            Err(e)
+        }
     }
 }

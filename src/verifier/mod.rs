@@ -22,7 +22,7 @@ use crate::{
     Result,
     bipoly::{Polynomial, VarId},
     circuit::{Circuit, Cone, Gate, NetId, NodeId},
-    config::{Config, ReductionMode},
+    config::{Config, ReductionConfig, SearchConfig},
     json::ToJson,
 };
 
@@ -446,15 +446,20 @@ pub fn process_cone(
                 "[!] DFS failed, fallback to GREEDY",
                 err
             );
+            let search = match &ctx.cfg.reduction {
+                ReductionConfig::Heuristic(search) => *search,
+                ReductionConfig::Beam(beam) => beam.search,
+                _ => SearchConfig {
+                    max_ratio: 0.01,
+                    abort_ratio: 5,
+                    no_size_sort: false,
+                },
+            };
             run_sub(
                 poly,
                 Domain::Topo(topo),
                 size_limit * 10,
-                &mut LazyGreedyPolicy::new(
-                    ctx.cfg.no_size_sort,
-                    ctx.cfg.max_ratio,
-                    ctx.cfg.abort_ratio,
-                ),
+                &mut LazyGreedyPolicy::new(search),
             )
         })?
     };
@@ -466,6 +471,7 @@ pub fn process_cone(
 
 pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Result<Polynomial> {
     let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
+    let reduction_cfg = &cfg.reduction;
 
     let vars = init_vars(circuit);
     let modulus = spec.modulus(circuit.outputs());
@@ -532,10 +538,13 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
     let main_state = ReductionState {
         poly_sizes: vec![start_poly.size()],
         poly: start_poly,
-        var_domain: match cfg.mode {
-            ReductionMode::BFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
-            ReductionMode::DFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).dfs())),
-            ReductionMode::Random | ReductionMode::Heuristic | ReductionMode::Beam => {
+        var_domain: match reduction_cfg {
+            ReductionConfig::Bfs => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
+            ReductionConfig::Dfs => Domain::Vec(VecVar::new(TopoVar::new(final_adj).dfs())),
+            ReductionConfig::Random
+            | ReductionConfig::Heuristic(_)
+            | ReductionConfig::Beam(_)
+            | ReductionConfig::Portfolio(_) => {
                 Domain::Topo(TopoVar::new(final_adj))
             }
         },
@@ -547,23 +556,15 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
         global_seq: Vec::new(),
     };
 
-    let state = match cfg.mode {
-        ReductionMode::Beam => BeamSearch::new(
-            cfg.no_size_sort,
-            cfg.max_ratio,
-            cfg.abort_ratio,
-            cfg.beam_width,
-        ).run(&main_ctx, main_state, Some(stats), Some(cfg.size_limit))?,
+    let state = match reduction_cfg {
+        ReductionConfig::Beam(beam_cfg) => BeamSearch::new(beam_cfg.clone())
+        .run(&main_ctx, main_state, Some(stats), Some(cfg.size_limit))?,
         _ => {
-            let mut main_policy: Box<dyn ReductionPolicy> = match cfg.mode {
-                ReductionMode::BFS | ReductionMode::DFS => Box::new(DefaultPolicy {}),
-                ReductionMode::Random => Box::new(RandomPolicy {}),
-                ReductionMode::Heuristic => Box::new(LazyGreedyPolicy::new(
-                    cfg.no_size_sort,
-                    cfg.max_ratio,
-                    cfg.abort_ratio,
-                )),
-                ReductionMode::Beam => unreachable!(),
+            let mut main_policy: Box<dyn ReductionPolicy> = match reduction_cfg {
+                ReductionConfig::Bfs | ReductionConfig::Dfs => Box::new(DefaultPolicy {}),
+                ReductionConfig::Random => Box::new(RandomPolicy {}),
+                ReductionConfig::Heuristic(search) => Box::new(LazyGreedyPolicy::new(*search)),
+                ReductionConfig::Beam(_) | ReductionConfig::Portfolio(_) => unreachable!(),
             };
             let engine = ReductionEngine::new(
                 "MAIN",

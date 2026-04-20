@@ -1,0 +1,11 @@
+[default]
+heuristic_r9 = "heuristic --abort-ratio 9"
+heuristic = "heuristic"
+heuristic_flip = "--flip heuristic"
+heuristic_flip_r10 = "--flip heuristic --abort-ratio 10"
+heuristic_flip_aggresive = "--flip heuristic --max-ratio 0.1 --abort-ratio 10"
+bfs = "bfs"
+dfs = "dfs"
+heuristic_delay_r10 = "--delay heuristic --abort-ratio 10"
+heuristic_delay_flip_r10 = "--delay --flip heuristic --abort-ratio 10"
+beam = "beam --beam-width 2"

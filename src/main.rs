@@ -4,7 +4,7 @@ use arisca::{
     Result,
     aiger::AigerParser,
     circuit::{AdderExtractor, GenericExtractor, MajExtractor, Xor3Extractor, XorExtractor},
-    config::{Config, ExtractMode, init_logger},
+    config::{Config, ExtractMode, ReductionConfig, init_logger},
     portfolio::portfolio_main,
     verifier::{ReductionStats, verify},
 };
@@ -35,7 +35,7 @@ fn main() -> Result<()> {
     info!("Verifying circuit file {:?}", cfg.path);
 
     let mut stats = ReductionStats::new();
-    let result_poly = if cfg.portfolio {
+    let result_poly = if matches!(&cfg.reduction, ReductionConfig::Portfolio(_)) {
         portfolio_main(circuit, cfg, &mut stats)?
     } else {
         verify(&circuit, &cfg, &mut stats)?

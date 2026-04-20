@@ -1,4 +1,5 @@
 use super::{ReductionEngine, ReductionState, SizeGuard, Substitution, VarDomain, build_occurrence_stats};
+use crate::config::SearchConfig;
 use crate::{
     Result,
     bipoly::{Polynomial, VarId},
@@ -124,11 +125,11 @@ impl ReductionPolicy for LazyGreedyPolicy {
 }
 
 impl LazyGreedyPolicy {
-    pub fn new(no_size_sort: bool, max_ratio: f64, abort_ratio: usize) -> Self {
+    pub fn new(config: SearchConfig) -> Self {
         LazyGreedyPolicy {
-            no_size_sort,
-            max_ratio,
-            abort_ratio,
+            no_size_sort: config.no_size_sort,
+            max_ratio: config.max_ratio,
+            abort_ratio: config.abort_ratio,
             penalty: HashMap::new(),
         }
     }

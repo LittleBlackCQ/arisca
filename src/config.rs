@@ -1,15 +1,63 @@
-use clap::{Parser, ValueEnum, value_parser};
+use clap::{Args, Parser, Subcommand, ValueEnum, value_parser};
 use env_logger::{Builder, Env, Target};
 use std::fs::File;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, ValueEnum)]
-pub enum ReductionMode {
-    DFS,
-    BFS,
+#[derive(Args, Debug, Clone, Copy)]
+pub struct SearchConfig {
+    #[arg(
+        long,
+        default_value_t = 0.01,
+        help = "Maximum size ratio between the reduced polynomial size and the original size"
+    )]
+    pub max_ratio: f64,
+
+    #[arg(
+        long,
+        default_value_t = 5,
+        help = "Abort if the size ratio between the reduced polynomial size and the original size is larger than this value"
+    )]
+    pub abort_ratio: usize,
+
+    #[arg(
+        long,
+        default_value_t = false,
+        help = "Whether to eliminate the size of the polynomial in the sort of candidate variables"
+    )]
+    pub no_size_sort: bool,
+}
+
+#[derive(Args, Debug, Clone, Copy)]
+pub struct BeamConfig {
+    #[command(flatten)]
+    pub search: SearchConfig,
+
+    #[arg(
+        long,
+        default_value_t = 2,
+        help = "Beam width used when reduction mode is beam"
+    )]
+    pub beam_width: usize,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct PortfolioConfig {
+    #[arg(
+        long,
+        default_value = "default",
+        help = "Portfolio profile name in src/portfolio/portfolio.toml"
+    )]
+    pub profile: String,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum ReductionConfig {
+    Dfs,
+    Bfs,
     Random,
-    Heuristic,
-    Beam,
+    Heuristic(SearchConfig),
+    Beam(BeamConfig),
+    Portfolio(PortfolioConfig),
 }
 
 #[derive(Clone, Debug, ValueEnum)]
@@ -20,7 +68,7 @@ pub enum ExtractMode {
     Xor3,
 }
 
-#[derive(Parser, Debug)]
+#[derive(Parser, Debug, Clone)]
 #[command(version, about, long_about = None)]
 pub struct Config {
     #[arg(value_name = "AIG_FILE")]
@@ -40,20 +88,6 @@ pub struct Config {
 
     #[arg(
         long,
-        default_value_t = 0.01,
-        help = "Maximum size ratio between the reduced polynomial size and the original size"
-    )]
-    pub max_ratio: f64,
-
-    #[arg(
-        long,
-        default_value_t = 5,
-        help = "Abort if the size ratio between the reduced polynomial size and the original size is larger than this value"
-    )]
-    pub abort_ratio: usize,
-
-    #[arg(
-        long,
         default_value_t = 1000000,
         help = "Polynomial size limit for main reduction"
     )]
@@ -69,31 +103,14 @@ pub struct Config {
     )]
     pub delay: bool,
 
-    #[arg(long, default_value_t = false, help = "Enable portfolio mode")]
-    pub portfolio: bool,
-
-    #[arg(
-        long,
-        default_value_t = false,
-        help = "Whether to eliminate the size of the polynomial in the sort of candidate variables"
-    )]
-    pub no_size_sort: bool,
-
-    #[arg(
-        long,
-        default_value_t = 2,
-        help = "Beam width used when reduction mode is beam"
-    )]
-    pub beam_width: usize,
-
-    #[arg(short, long, value_enum, default_value_t = ReductionMode::Heuristic, help = "Reduction mode")]
-    pub mode: ReductionMode,
-
     #[arg(short = 'r', value_parser = value_parser!(u8).range(0..=10), default_value_t = 5, help = "Sensitity to identify converging cones based on the ratio of half adders")]
     pub revsca_sensitivity: u8,
 
     #[arg(short = 'e', long = "extract", value_enum, use_value_delimiter = true, default_values_t = vec![ExtractMode::Adder], help = "Apply extraction strategy (single) or strategies in sequence (e.g., -e xor,adder,xor3). Default: adder")]
     pub extract: Vec<ExtractMode>,
+
+    #[command(subcommand)]
+    pub reduction: ReductionConfig,
 }
 
 impl Config {

@@ -35,9 +35,23 @@ pub struct BeamConfig {
     #[arg(
         long,
         default_value_t = 2,
-        help = "Beam width used when reduction mode is beam"
+        help = "Number of sampled expansions generated from each frontier state"
     )]
-    pub beam_width: usize,
+    pub expansion_width: usize,
+
+    #[arg(
+        long,
+        default_value_t = 2,
+        help = "Number of frontier states retained between beam iterations"
+    )]
+    pub frontier_width: usize,
+
+    #[arg(
+        long,
+        default_value_t = 2,
+        help = "Number of policy-guided reduction steps used to evaluate each sampled expansion"
+    )]
+    pub rollout_steps: usize,
 }
 
 #[derive(Args, Debug, Clone)]

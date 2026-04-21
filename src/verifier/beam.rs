@@ -12,7 +12,9 @@ pub struct BeamSearch {
     no_size_sort: bool,
     max_ratio: f64,
     abort_ratio: usize,
-    beam_width: usize,
+    expansion_width: usize,
+    frontier_width: usize,
+    rollout_steps: usize,
 }
 
 impl BeamSearch {
@@ -21,7 +23,9 @@ impl BeamSearch {
             no_size_sort: config.search.no_size_sort,
             max_ratio: config.search.max_ratio,
             abort_ratio: config.search.abort_ratio,
-            beam_width: config.beam_width,
+            expansion_width: config.expansion_width,
+            frontier_width: config.frontier_width,
+            rollout_steps: config.rollout_steps,
         }
     }
 
@@ -32,68 +36,71 @@ impl BeamSearch {
         mut stats: Option<&mut ReductionStats>,
         size_limit: Option<usize>,
     ) -> Result<ReductionState> {
-        let mut beam = vec![init_state];
+        let mut frontier = vec![init_state];
 
         loop {
-            let mut completed = Vec::new();
-            let mut next = Vec::new();
+            let mut rollout_results = Vec::new();
 
-            for state in beam.into_iter() {
-                let candidates = state.var_domain.candidates();
-                if candidates.is_empty() {
-                    completed.push(state);
-                    continue;
+            if frontier.len() == 1 && frontier[0].global_seq.is_empty() {
+                let initial = frontier.pop().expect("frontier unexpectedly empty");
+                let samples =
+                    self.sample_expansions(ctx, initial, self.expansion_width * self.frontier_width, size_limit)?;
+                self.collect_rollouts(ctx, samples, &mut rollout_results, size_limit)?;
+            } else {
+                for state in frontier.into_iter() {
+                    if state.var_domain.candidates().is_empty() {
+                        return Ok(state);
+                    }
+                    let samples = self.sample_expansions(ctx, state, self.expansion_width, size_limit)?;
+                    self.collect_rollouts(ctx, samples, &mut rollout_results, size_limit)?;
                 }
-
-                let children = self.expand_frontier(ctx, state, size_limit)?;
-                if children.is_empty() {
-                    continue;
-                }
-                next.extend(children);
             }
 
-            if next.is_empty() {
-                if completed.is_empty() {
-                    return Err("Beam search produced no frontier".into());
-                }
-                completed.sort_by_key(|state| state.poly.size());
-                return Ok(completed.remove(0));
+            if rollout_results.is_empty() {
+                return Err("Beam search produced no frontier".into());
             }
 
-            next.sort_by_key(|state| state.poly.size());
-            next.truncate(self.beam_width);
+            rollout_results.sort_by_key(|state| state.poly.size());
+            rollout_results.truncate(self.frontier_width);
 
             if let Some(stats) = stats.as_deref_mut() {
-                for state in &next {
+                for state in &rollout_results {
                     stats.update_size(state.poly.size());
                 }
             }
 
-            let all_terminal = next
+            let all_terminal = rollout_results
                 .iter()
                 .all(|state| state.var_domain.candidates().is_empty());
             if all_terminal {
-                return Ok(next.remove(0));
+                return Ok(rollout_results.remove(0));
             }
 
             debug!(
                 "{:<12} {:<20} {:>14} | Beam sizes: {:?}",
                 "[MAIN]",
                 "[*] Beam:",
-                format!("{}/{}", next.len(), self.beam_width),
-                next.iter().map(|state| state.poly.size()).collect::<Vec<_>>()
+                format!("{}/{}", rollout_results.len(), self.frontier_width),
+                rollout_results
+                    .iter()
+                    .map(|state| state.poly.size())
+                    .collect::<Vec<_>>()
             );
 
-            beam = next;
+            frontier = rollout_results;
         }
     }
 
-    fn expand_frontier(
+    fn sample_expansions(
         &self,
         ctx: &ReductionContext,
         state: ReductionState,
+        sample_limit: usize,
         size_limit: Option<usize>,
     ) -> Result<Vec<ReductionState>> {
+        if sample_limit == 0 {
+            return Ok(Vec::new());
+        }
         let current_size = state.poly.size();
         let guard = SizeGuard::new(self.abort_ratio * current_size);
         let mut stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
@@ -123,7 +130,7 @@ impl BeamSearch {
 
             if ratio < self.max_ratio {
                 acceptable.push(next_state);
-                if acceptable.len() >= self.beam_width {
+                if acceptable.len() >= sample_limit {
                     break;
                 }
             } else {
@@ -131,7 +138,7 @@ impl BeamSearch {
             }
         }
 
-        if acceptable.len() >= self.beam_width {
+        if acceptable.len() >= sample_limit {
             return Ok(acceptable);
         }
 
@@ -143,11 +150,44 @@ impl BeamSearch {
 
         for (_, state) in fallback
             .into_iter()
-            .take(self.beam_width.saturating_sub(acceptable.len()))
+            .take(sample_limit.saturating_sub(acceptable.len()))
         {
             acceptable.push(state);
         }
 
         Ok(acceptable)
+    }
+
+    fn collect_rollouts(
+        &self,
+        ctx: &ReductionContext,
+        samples: Vec<ReductionState>,
+        rollout_results: &mut Vec<ReductionState>,
+        size_limit: Option<usize>,
+    ) -> Result<()> {
+        for sample in samples {
+            let rolled = self.rollout(ctx, sample, size_limit)?;
+            rollout_results.push(rolled);
+        }
+        Ok(())
+    }
+
+    fn rollout(
+        &self,
+        ctx: &ReductionContext,
+        mut state: ReductionState,
+        size_limit: Option<usize>,
+    ) -> Result<ReductionState> {
+        for _ in 1..self.rollout_steps {
+            if state.var_domain.candidates().is_empty() {
+                break;
+            }
+            let mut sampled = self.sample_expansions(ctx, state.clone(), 1, size_limit)?;
+            if sampled.is_empty() {
+                break;
+            }
+            state = sampled.remove(0);
+        }
+        Ok(state)
     }
 }

@@ -49,7 +49,7 @@ pub struct BeamConfig {
     #[arg(
         long,
         default_value_t = 2,
-        help = "Number of policy-guided reduction steps used to evaluate each sampled expansion"
+        help = "Number of rollout steps used to evaluate each sampled expansion"
     )]
     pub rollout_steps: usize,
 }

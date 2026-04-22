@@ -17,6 +17,17 @@ pub struct BeamSearch {
     rollout_steps: usize,
 }
 
+struct ProbedCandidate {
+    ratio: f64,
+    state: ReductionState,
+}
+
+enum SearchStep {
+    Trivial(ReductionState),
+    Terminal(ReductionState),
+    Hard(usize, Vec<ProbedCandidate>),
+}
+
 impl BeamSearch {
     pub fn new(config: BeamConfig) -> Self {
         Self {
@@ -36,23 +47,30 @@ impl BeamSearch {
         mut stats: Option<&mut ReductionStats>,
         size_limit: Option<usize>,
     ) -> Result<ReductionState> {
-        let mut frontier = vec![init_state];
+        let mut frontier = match self.compress_to_decision(ctx, init_state, size_limit)? {
+            SearchStep::Terminal(state) => return Ok(state),
+            SearchStep::Hard(_, candidates) => vec![candidates],
+            SearchStep::Trivial(_) => unreachable!("compress_to_decision should not return Trivial"),
+        };
 
         loop {
-            let mut rollout_results = Vec::new();
+            let mut rollout_results: Vec<(usize, Vec<ProbedCandidate>)> = Vec::new();
 
-            if frontier.len() == 1 && frontier[0].global_seq.is_empty() {
-                let initial = frontier.pop().expect("frontier unexpectedly empty");
-                let samples =
-                    self.sample_expansions(ctx, initial, self.expansion_width * self.frontier_width, size_limit)?;
-                self.collect_rollouts(ctx, samples, &mut rollout_results, size_limit)?;
-            } else {
-                for state in frontier.into_iter() {
-                    if state.var_domain.candidates().is_empty() {
-                        return Ok(state);
-                    }
-                    let samples = self.sample_expansions(ctx, state, self.expansion_width, size_limit)?;
-                    self.collect_rollouts(ctx, samples, &mut rollout_results, size_limit)?;
+            for (beam_idx, candidates) in frontier.into_iter().enumerate() {
+                let expansions = self.take_top_expansions(candidates, self.expansion_width);
+                for (expansion_idx, candidate) in expansions.into_iter().enumerate() {
+                    debug!(
+                        "{:<12} {:<20} {:>14} | Source size: {}",
+                        "[BEAM]",
+                        "[>] Rollout:",
+                        format!("b = {} / e = {}", beam_idx, expansion_idx),
+                        candidate.state.poly.size()
+                    );
+                    match self.rollout(ctx, candidate.state, size_limit)? {
+                    SearchStep::Terminal(state) => return Ok(state),
+                    SearchStep::Hard(source_size, candidates) => rollout_results.push((source_size, candidates)),
+                    SearchStep::Trivial(_) => unreachable!("rollout should end at a decision point"),
+                }
                 }
             }
 
@@ -60,20 +78,13 @@ impl BeamSearch {
                 return Err("Beam search produced no frontier".into());
             }
 
-            rollout_results.sort_by_key(|state| state.poly.size());
+            rollout_results.sort_by_key(|(source_size, _)| *source_size);
             rollout_results.truncate(self.frontier_width);
 
             if let Some(stats) = stats.as_deref_mut() {
-                for state in &rollout_results {
-                    stats.update_size(state.poly.size());
+                for (source_size, _) in &rollout_results {
+                    stats.update_size(*source_size);
                 }
-            }
-
-            let all_terminal = rollout_results
-                .iter()
-                .all(|state| state.var_domain.candidates().is_empty());
-            if all_terminal {
-                return Ok(rollout_results.remove(0));
             }
 
             debug!(
@@ -83,24 +94,80 @@ impl BeamSearch {
                 format!("{}/{}", rollout_results.len(), self.frontier_width),
                 rollout_results
                     .iter()
-                    .map(|state| state.poly.size())
+                    .map(|(source_size, _)| *source_size)
                     .collect::<Vec<_>>()
             );
 
-            frontier = rollout_results;
+            if rollout_results.is_empty() {
+                return Err("Beam search produced no expandable frontier".into());
+            }
+
+            frontier = rollout_results
+                .into_iter()
+                .map(|(_, candidates)| candidates)
+                .collect();
         }
     }
 
-    fn sample_expansions(
+    fn rollout(
         &self,
         ctx: &ReductionContext,
-        state: ReductionState,
-        sample_limit: usize,
+        mut state: ReductionState,
         size_limit: Option<usize>,
-    ) -> Result<Vec<ReductionState>> {
-        if sample_limit == 0 {
-            return Ok(Vec::new());
+    ) -> Result<SearchStep> {
+        for _ in 0..self.rollout_steps {
+            match self.compress_to_decision(ctx, state, size_limit)? {
+                SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
+                SearchStep::Hard(_, candidates) => {
+                    let mut candidates = self.take_top_expansions(candidates, 1);
+                    if candidates.is_empty() {
+                        return Err("Hard state has no expandable candidates".into());
+                    }
+                    state = candidates.remove(0).state;
+                }
+                SearchStep::Trivial(_) => unreachable!("compress_to_decision should not return Trivial"),
+            }
         }
+        self.compress_to_decision(ctx, state, size_limit)
+    }
+
+    fn compress_to_decision(
+        &self,
+        ctx: &ReductionContext,
+        mut state: ReductionState,
+        size_limit: Option<usize>,
+    ) -> Result<SearchStep> {
+        loop {
+            match self.probe_candidates(ctx, &state, size_limit)? {
+                SearchStep::Trivial(next_state) => {
+                    state = next_state;
+                    continue;
+                }
+                SearchStep::Hard(source_size, candidates) => {
+                    debug!(
+                        "{:<12} {:<20} {:>14} | Current size: {}",
+                        "[BEAM]",
+                        "[>] Hard state:",
+                        "-",
+                        source_size
+                    );
+                    return Ok(SearchStep::Hard(source_size, candidates))
+                }
+                SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
+            }
+        }
+    }
+
+    fn probe_candidates(
+        &self,
+        ctx: &ReductionContext,
+        state: &ReductionState,
+        size_limit: Option<usize>,
+    ) -> Result<SearchStep> {
+        if state.var_domain.candidates().is_empty() {
+            return Ok(SearchStep::Terminal(state.clone()));
+        }
+
         let current_size = state.poly.size();
         let guard = SizeGuard::new(self.abort_ratio * current_size);
         let mut stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
@@ -112,82 +179,57 @@ impl BeamSearch {
                 count * sub_size
             }
         });
-        let candidates: Vec<_> = stats.into_iter().map(|(v, _)| v).collect();
 
-        let mut acceptable = Vec::new();
-        let mut fallback = Vec::new();
+        let mut non_trivial = Vec::new();
 
-        for var in candidates {
+        for (var, _) in stats {
             let mut engine = ReductionEngine::new("BEAM", ctx, state.clone(), None, size_limit);
             if let Err(err) = engine.reduce_var(var, Some(&guard)) {
                 debug!("Var: {:?} failed. Error: {:?}", var, err);
                 continue;
             }
 
+            let ratio =
+                (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64;
+            debug!(
+                "{:<12} {:<20} {:>14} | Ratio: {:.3}",
+                format!("[{}]", engine.name),
+                "[?] Probing size:",
+                format!("{}", engine.state.poly.size()),
+                ratio
+            );
             let next_state = engine.state;
-            let new_size = next_state.poly.size();
-            let ratio = (new_size as f64 - current_size as f64) / current_size as f64;
+            if next_state.var_domain.candidates().is_empty() {
+                return Ok(SearchStep::Terminal(next_state));
+            }
 
             if ratio < self.max_ratio {
-                acceptable.push(next_state);
-                if acceptable.len() >= sample_limit {
-                    break;
-                }
-            } else {
-                fallback.push((ratio, next_state));
+                debug!(
+                    "{:<12} {:<20} {:>14} | Ratio: {:.3}",
+                    format!("[{}]", "BEAM"),
+                    "[*] Chosen:",
+                    format!("{}", next_state.poly.size()),
+                    ratio
+                );
+                return Ok(SearchStep::Trivial(next_state));
             }
+
+            non_trivial.push(ProbedCandidate {
+                ratio,
+                state: next_state,
+            });
         }
 
-        if acceptable.len() >= sample_limit {
-            return Ok(acceptable);
-        }
-
-        fallback.sort_by(|(lhs_ratio, lhs_state), (rhs_ratio, rhs_state)| {
-            lhs_ratio
-                .total_cmp(rhs_ratio)
-                .then_with(|| lhs_state.poly.size().cmp(&rhs_state.poly.size()))
-        });
-
-        for (_, state) in fallback
-            .into_iter()
-            .take(sample_limit.saturating_sub(acceptable.len()))
-        {
-            acceptable.push(state);
-        }
-
-        Ok(acceptable)
+        Ok(SearchStep::Hard(state.poly.size(), non_trivial))
     }
 
-    fn collect_rollouts(
+    fn take_top_expansions(
         &self,
-        ctx: &ReductionContext,
-        samples: Vec<ReductionState>,
-        rollout_results: &mut Vec<ReductionState>,
-        size_limit: Option<usize>,
-    ) -> Result<()> {
-        for sample in samples {
-            let rolled = self.rollout(ctx, sample, size_limit)?;
-            rollout_results.push(rolled);
-        }
-        Ok(())
-    }
-
-    fn rollout(
-        &self,
-        ctx: &ReductionContext,
-        mut state: ReductionState,
-        size_limit: Option<usize>,
-    ) -> Result<ReductionState> {
-        for _ in 1..self.rollout_steps {
-            if state.var_domain.candidates().is_empty() {
-                break;
-            }
-            let mut sampled = self.sample_expansions(ctx, state.clone(), 1, size_limit)?;
-            if sampled.is_empty() {
-                break;
-            }
-            state = sampled.remove(0);
-        }
-        Ok(state)
+        mut candidates: Vec<ProbedCandidate>,
+        limit: usize,
+    ) -> Vec<ProbedCandidate> {
+        candidates.sort_by(|lhs, rhs| lhs.ratio.total_cmp(&rhs.ratio));
+        candidates.truncate(limit);
+        candidates
     }
 }

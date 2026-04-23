@@ -79,8 +79,21 @@ impl ReductionPolicy for LazyGreedyPolicy {
                 engine.state = origin_state.clone();
                 continue;
             }
-            let ratio =
-                (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64;
+            let ratio = engine
+                .state
+                .poly_ratios
+                .last()
+                .copied()
+                .unwrap_or_else(|| {
+                    debug!(
+                        "{:<12} {:<20} {:>14} | Missing ratio for var {}",
+                        format!("[{}]", engine.name),
+                        "[!] Ratio fallback:",
+                        "-",
+                        var
+                    );
+                    (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64
+                });
             debug!(
                 "{:<12} {:<20} {:>14} | Ratio: {:.3}",
                 format!("[{}]", engine.name),

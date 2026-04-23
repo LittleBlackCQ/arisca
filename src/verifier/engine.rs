@@ -1,10 +1,10 @@
 use super::{
-    ReductionAction, ReductionContext, ReductionMeta, ReductionPolicy, ReductionState,
-    ReductionStats, SizeGuard, Substitution, VarDomain, process_cone,
+    process_cone, ReductionAction, ReductionContext, ReductionMeta, ReductionPolicy,
+    ReductionState, ReductionStats, SizeGuard, Substitution, VarDomain,
 };
-use crate::Result;
 use crate::bipoly::{Polynomial, VarId};
 use crate::json::ToJson;
+use crate::Result;
 
 use log::debug;
 
@@ -55,8 +55,13 @@ impl<'a> ReductionEngine<'a> {
             return Ok(());
         }
         if let Some(out_path) = &self.ctx.cfg.meta_file {
-            ReductionMeta::new(self.ctx.vars, &self.state.global_seq, &self.state.poly_sizes)
-                .write_json(out_path)?;
+            ReductionMeta::new(
+                self.ctx.vars,
+                &self.state.global_seq,
+                self.state.init_poly_size,
+                &self.state.poly_ratios,
+            )
+            .write_json(out_path)?;
         }
         Ok(())
     }
@@ -106,7 +111,7 @@ impl<'a> ReductionEngine<'a> {
             Some(Substitution::Poly(p)) => Ok(Some(p.clone())),
             Some(Substitution::Cone(cone, is_conv, base_poly)) => {
                 self.apply_reduction(var, base_poly.clone(), guard)?;
-                let (new_poly, cone_seq, poly_sizes) = process_cone(
+                let (new_poly, cone_seq, poly_ratios) = process_cone(
                     cone,
                     self.state.poly.clone(),
                     *is_conv,
@@ -116,7 +121,7 @@ impl<'a> ReductionEngine<'a> {
                 )?;
                 self.state.poly = new_poly;
                 self.state.global_seq.extend(cone_seq);
-                self.state.poly_sizes.extend(poly_sizes);
+                self.state.poly_ratios.extend(poly_ratios);
                 Ok(None)
             }
             None => Ok(None),
@@ -124,6 +129,7 @@ impl<'a> ReductionEngine<'a> {
     }
 
     pub fn reduce_var(&mut self, var: VarId, guard: Option<&SizeGuard>) -> Result<()> {
+        let before_size = self.state.poly.size();
         self.state.var_domain.update(var);
 
         self.state.global_seq.push(var);
@@ -132,7 +138,13 @@ impl<'a> ReductionEngine<'a> {
             self.apply_reduction(var, gate_poly, guard)?;
         };
 
-        self.state.poly_sizes.push(self.state.poly.size());
+        let after_size = self.state.poly.size();
+        let ratio = if before_size == 0 {
+            0.0
+        } else {
+            (after_size as f64 - before_size as f64) / before_size as f64
+        };
+        self.state.poly_ratios.push(ratio);
 
         Ok(())
     }

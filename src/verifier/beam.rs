@@ -18,21 +18,10 @@ pub struct BeamSearch {
     rollout_steps: usize,
 }
 
-struct ProbedCandidate {
-    ratio: f64,
-    state: ReductionState,
-}
-
-struct DecisionPoint {
-    poly_size: usize,
-    progress: usize,
-    total: usize,
-}
-
 enum SearchStep {
     Trivial(ReductionState),
     Terminal(ReductionState),
-    Hard(DecisionPoint, Vec<ProbedCandidate>),
+    Hard(ReductionState, Vec<ReductionState>),
 }
 
 impl BeamSearch {
@@ -63,33 +52,33 @@ impl BeamSearch {
         };
 
         loop {
-            let mut rollout_results: Vec<(DecisionPoint, Vec<ProbedCandidate>)> = Vec::new();
+            let mut rollout_results: Vec<(ReductionState, Vec<ReductionState>)> = Vec::new();
 
             for (beam_idx, candidates) in frontier.into_iter().enumerate() {
+                let pool_len = candidates.len();
+                let expansions = self.take_top_expansions(candidates, self.expansion_width);
                 debug!(
-                    "{:<12} {:<20} {:>14} | Candidates: {} -> sample {}",
+                    "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {:?}",
                     "[BEAM]",
                     "[>] Expand pool:",
                     format!("b:{}", beam_idx),
-                    candidates.len(),
-                    self.expansion_width
+                    pool_len,
+                    expansions
+                        .iter()
+                        .map(|state| state.global_seq.last().copied().unwrap_or(-1))
+                        .collect::<Vec<_>>()
                 );
-                let expansions = self.take_top_expansions(candidates, self.expansion_width);
                 for (expansion_idx, candidate) in expansions.into_iter().enumerate() {
                     debug!(
                         "{:<12} {:<20} {:>14} |",
                         "[BEAM]",
                         "[>] Rollout:",
-                        format!(
-                            "b:{} e:{}",
-                            beam_idx,
-                            expansion_idx,
-                        ),
+                        format!("b:{} e:{}", beam_idx, expansion_idx),
                     );
-                    match self.rollout(ctx, candidate.state, size_limit)? {
+                    match self.rollout(ctx, candidate, size_limit)? {
                         SearchStep::Terminal(state) => return Ok(state),
-                        SearchStep::Hard(point, candidates) => {
-                            rollout_results.push((point, candidates))
+                        SearchStep::Hard(origin, candidates) => {
+                            rollout_results.push((origin, candidates))
                         }
                         SearchStep::Trivial(_) => {
                             unreachable!("rollout should end at a decision point")
@@ -102,12 +91,12 @@ impl BeamSearch {
                 return Err("Beam search produced no frontier".into());
             }
 
-            rollout_results.sort_by_key(|(point, _)| point.poly_size);
+            rollout_results.sort_by_key(|(origin, _)| origin.poly.size());
             rollout_results.truncate(self.frontier_width);
 
             if let Some(stats) = stats.as_deref_mut() {
-                for (point, _) in &rollout_results {
-                    stats.update_size(point.poly_size);
+                for (origin, _) in &rollout_results {
+                    stats.update_size(origin.poly.size());
                 }
             }
 
@@ -118,10 +107,15 @@ impl BeamSearch {
                 format!("{}/{}", rollout_results.len(), self.frontier_width),
                 rollout_results
                     .iter()
-                    .map(|(point, _)| format!(
-                        "{}/{}@{}",
-                        point.progress, point.total, point.poly_size
-                    ))
+                    .map(|(origin, _)| {
+                        format!(
+                            "p:{}/{} s:{} v:{}",
+                            origin.global_seq.len(),
+                            origin.var_domain.len(),
+                            origin.poly.size(),
+                            origin.global_seq.last().copied().unwrap_or(-1),
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join("; ")
             );
@@ -154,14 +148,14 @@ impl BeamSearch {
                     }
                     let picked = candidates.remove(0);
                     debug!(
-                        "{:<12} {:<20} {:>14} | Candidates: {} -> {:.3}",
+                        "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {}",
                         "[BEAM]",
                         "[>] Rollout pick:",
                         format!("{}/{}", step + 1, self.rollout_steps),
                         pool_len,
-                        picked.ratio
+                        picked.global_seq.last().copied().unwrap_or(-1)
                     );
-                    state = picked.state;
+                    state = picked;
                 }
                 SearchStep::Trivial(_) => {
                     unreachable!("compress_to_decision should not return Trivial")
@@ -183,15 +177,15 @@ impl BeamSearch {
                     state = next_state;
                     continue;
                 }
-                SearchStep::Hard(point, candidates) => {
+                SearchStep::Hard(origin, candidates) => {
                     debug!(
                         "{:<12} {:<20} {:>14} | Current size: {}",
                         "[BEAM]",
                         "[>] Hard state:",
-                        format!("{}/{}", point.progress, point.total),
-                        point.poly_size
+                        format!("{}/{}", state.global_seq.len(), state.var_domain.len()),
+                        origin.poly.size()
                     );
-                    return Ok(SearchStep::Hard(point, candidates));
+                    return Ok(SearchStep::Hard(origin, candidates));
                 }
                 SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
             }
@@ -236,8 +230,9 @@ impl BeamSearch {
                 continue;
             }
 
-            let ratio =
-                (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64;
+            let ratio = engine.state.poly_ratios.last().copied().unwrap_or_else(|| {
+                (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64
+            });
             debug!(
                 "{:<12} {:<20} {:>14} | Ratio: {:.3}",
                 format!("[{}]", engine.name),
@@ -251,7 +246,7 @@ impl BeamSearch {
                     "{:<12} {:<20} {:>14} | Reached terminal by var {}",
                     "[BEAM]",
                     "[*] Probe end:",
-                    format!("size {}", next_state.poly.size()),
+                    next_state.poly.size(),
                     var
                 );
                 return Ok(SearchStep::Terminal(next_state));
@@ -268,44 +263,33 @@ impl BeamSearch {
                 return Ok(SearchStep::Trivial(next_state));
             }
 
-            non_trivial.push(ProbedCandidate {
-                ratio,
-                state: next_state,
-            });
+            non_trivial.push(next_state);
         }
 
-        Ok(SearchStep::Hard(
-            DecisionPoint {
-                poly_size: state.poly.size(),
-                progress: state.global_seq.len(),
-                total: state.var_domain.len(),
-            },
-            non_trivial,
-        ))
+        Ok(SearchStep::Hard(state.clone(), non_trivial))
     }
 
     fn take_top_expansions(
         &self,
-        candidates: Vec<ProbedCandidate>,
+        candidates: Vec<ReductionState>,
         limit: usize,
-    ) -> Vec<ProbedCandidate> {
+    ) -> Vec<ReductionState> {
         let mut rng = thread_rng();
         let mut scored: Vec<_> = candidates
             .into_iter()
-            .map(|candidate| {
-                let score = -candidate.ratio + sample_gumbel(&mut rng);
-                (score, candidate)
+            .map(|state| {
+                let ratio = state.poly_ratios.last().copied().unwrap_or(0.0);
+                let score = -ratio + sample_gumbel(&mut rng);
+                (score, state)
             })
             .collect();
 
         scored.sort_by(|(lhs_score, _), (rhs_score, _)| rhs_score.total_cmp(lhs_score));
-        let sampled = scored
+        scored
             .into_iter()
             .take(limit)
-            .map(|(_, candidate)| candidate)
-            .collect::<Vec<_>>();
-
-        sampled
+            .map(|(_, state)| state)
+            .collect()
     }
 }
 

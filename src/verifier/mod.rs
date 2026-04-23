@@ -58,8 +58,9 @@ pub struct ReductionState {
     pub poly: Polynomial,
     pub var_domain: Domain,
     pub flip_manager: Option<FlipManager>,
+    pub init_poly_size: usize,
+    pub poly_ratios: Vec<f64>,
     pub global_seq: Vec<VarId>,
-    pub poly_sizes: Vec<usize>,
 }
 
 pub fn build_occurrence_stats(candidates: &[VarId], poly: &Polynomial) -> Vec<(VarId, u32)> {
@@ -390,19 +391,21 @@ pub fn process_cone(
     ctx: &ReductionContext,
     size_limit: Option<usize>,
     external_flip: Option<&mut FlipManager>,
-) -> Result<(Polynomial, Vec<VarId>, Vec<usize>)> {
+) -> Result<(Polynomial, Vec<VarId>, Vec<f64>)> {
     let size_limit = size_limit.unwrap_or(poly.size());
     let run_sub = |p: Polynomial,
                    dom: Domain,
                    limit: usize,
                    policy: &mut dyn ReductionPolicy|
      -> Result<ReductionState> {
+        let init_size = p.size();
         let state = ReductionState {
             poly: p,
             var_domain: dom,
             flip_manager: external_flip.as_ref().map(|f| (*f).clone()),
+            init_poly_size: init_size,
+            poly_ratios: Vec::new(),
             global_seq: Vec::new(),
-            poly_sizes: Vec::new(),
         };
         let engine =
             ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, None, Some(limit));
@@ -466,7 +469,7 @@ pub fn process_cone(
     if let (Some(ext), Some(sub_fm)) = (external_flip, state.flip_manager) {
         ext.update(&sub_fm);
     }
-    Ok((state.poly, state.global_seq, state.poly_sizes))
+    Ok((state.poly, state.global_seq, state.poly_ratios))
 }
 
 pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Result<Polynomial> {
@@ -536,7 +539,8 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
 
     let start_poly = spec.build_golden(circuit.inputs(), circuit.outputs(), &vars);
     let main_state = ReductionState {
-        poly_sizes: vec![start_poly.size()],
+        init_poly_size: start_poly.size(),
+        poly_ratios: Vec::new(),
         poly: start_poly,
         var_domain: match reduction_cfg {
             ReductionConfig::Bfs => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
@@ -578,7 +582,13 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
     };
 
     if let Some(out_path) = &cfg.meta_file {
-        ReductionMeta::new(&vars, &state.global_seq, &state.poly_sizes).write_json(out_path)?;
+        ReductionMeta::new(
+            &vars,
+            &state.global_seq,
+            state.init_poly_size,
+            &state.poly_ratios,
+        )
+        .write_json(out_path)?;
     }
 
     Ok(state.poly)

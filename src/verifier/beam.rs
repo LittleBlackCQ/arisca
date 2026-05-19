@@ -43,16 +43,23 @@ impl BeamSearch {
         mut stats: Option<&mut ReductionStats>,
         size_limit: Option<usize>,
     ) -> Result<ReductionState> {
-        let mut frontier = match self.compress_to_decision(ctx, init_state, size_limit)? {
+        if let Some(s) = stats.as_deref_mut() {
+            s.update_size(init_state.poly.size());
+        }
+        let mut init_max = 0;
+        let mut frontier = match self.compress_to_decision(ctx, init_state, size_limit, &mut init_max)? {
             SearchStep::Terminal(state) => return Ok(state),
             SearchStep::Hard(_, candidates) => vec![candidates],
             SearchStep::Trivial(_) => {
                 unreachable!("compress_to_decision should not return Trivial")
             }
         };
+        if let Some(s) = stats.as_deref_mut() {
+            s.update_size(init_max);
+        }
 
         loop {
-            let mut rollout_results: Vec<(ReductionState, Vec<ReductionState>)> = Vec::new();
+            let mut rollout_results: Vec<(ReductionState, Vec<ReductionState>, usize)> = Vec::new();
 
             for (beam_idx, candidates) in frontier.into_iter().enumerate() {
                 let pool_len = candidates.len();
@@ -75,10 +82,11 @@ impl BeamSearch {
                         "[>] Rollout:",
                         format!("b:{} e:{}", beam_idx, expansion_idx),
                     );
-                    match self.rollout(ctx, candidate, size_limit)? {
+                    let mut local_max = 0;
+                    match self.rollout(ctx, candidate, size_limit, &mut local_max)? {
                         SearchStep::Terminal(state) => return Ok(state),
                         SearchStep::Hard(origin, candidates) => {
-                            rollout_results.push((origin, candidates))
+                            rollout_results.push((origin, candidates, local_max))
                         }
                         SearchStep::Trivial(_) => {
                             unreachable!("rollout should end at a decision point")
@@ -91,12 +99,12 @@ impl BeamSearch {
                 return Err("Beam search produced no frontier".into());
             }
 
-            rollout_results.sort_by_key(|(origin, _)| origin.poly.size());
+            rollout_results.sort_by_key(|(origin, _, _)| origin.poly.size());
             rollout_results.truncate(self.frontier_width);
 
-            if let Some(stats) = stats.as_deref_mut() {
-                for (origin, _) in &rollout_results {
-                    stats.update_size(origin.poly.size());
+            if let Some(s) = stats.as_deref_mut() {
+                if let Some(&min_max) = rollout_results.iter().map(|(_, _, m)| m).min() {
+                    s.update_size(min_max);
                 }
             }
 
@@ -107,7 +115,7 @@ impl BeamSearch {
                 format!("{}/{}", rollout_results.len(), self.frontier_width),
                 rollout_results
                     .iter()
-                    .map(|(origin, _)| {
+                    .map(|(origin, _, _)| {
                         format!(
                             "p:{}/{} s:{} v:{}",
                             origin.global_seq.len(),
@@ -126,7 +134,7 @@ impl BeamSearch {
 
             frontier = rollout_results
                 .into_iter()
-                .map(|(_, candidates)| candidates)
+                .map(|(_, candidates, _)| candidates)
                 .collect();
         }
     }
@@ -136,9 +144,10 @@ impl BeamSearch {
         ctx: &ReductionContext,
         mut state: ReductionState,
         size_limit: Option<usize>,
+        local_max: &mut usize,
     ) -> Result<SearchStep> {
         for step in 0..self.rollout_steps {
-            match self.compress_to_decision(ctx, state, size_limit)? {
+            match self.compress_to_decision(ctx, state, size_limit, local_max)? {
                 SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
                 SearchStep::Hard(_, candidates) => {
                     let pool_len = candidates.len();
@@ -162,7 +171,7 @@ impl BeamSearch {
                 }
             }
         }
-        self.compress_to_decision(ctx, state, size_limit)
+        self.compress_to_decision(ctx, state, size_limit, local_max)
     }
 
     fn compress_to_decision(
@@ -170,9 +179,10 @@ impl BeamSearch {
         ctx: &ReductionContext,
         mut state: ReductionState,
         size_limit: Option<usize>,
+        local_max: &mut usize,
     ) -> Result<SearchStep> {
         loop {
-            match self.probe_candidates(ctx, &state, size_limit)? {
+            match self.probe_candidates(ctx, &state, size_limit, local_max)? {
                 SearchStep::Trivial(next_state) => {
                     state = next_state;
                     continue;
@@ -197,6 +207,7 @@ impl BeamSearch {
         ctx: &ReductionContext,
         state: &ReductionState,
         size_limit: Option<usize>,
+        local_max: &mut usize,
     ) -> Result<SearchStep> {
         if state.var_domain.candidates().is_empty() {
             return Ok(SearchStep::Terminal(state.clone()));
@@ -210,9 +221,10 @@ impl BeamSearch {
             format!("{}/{}", state.global_seq.len(), state.var_domain.len()),
             current_size,
         );
+        *local_max = (*local_max).max(current_size);
         let guard = SizeGuard::new(self.abort_ratio * current_size);
-        let mut stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
-        stats.sort_by_key(|(v, count)| {
+        let mut occ_stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
+        occ_stats.sort_by_key(|(v, count)| {
             if self.no_size_sort {
                 *count
             } else {
@@ -223,12 +235,13 @@ impl BeamSearch {
 
         let mut non_trivial = Vec::new();
 
-        for (var, _) in stats {
+        for (var, _) in occ_stats {
             let mut engine = ReductionEngine::new("BEAM", ctx, state.clone(), None, size_limit);
             if let Err(err) = engine.reduce_var(var, Some(&guard)) {
                 debug!("Var: {:?} failed. Error: {:?}", var, err);
                 continue;
             }
+            *local_max = (*local_max).max(engine.state.poly.size());
 
             let ratio = engine.state.poly_ratios.last().copied().unwrap_or_else(|| {
                 (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64

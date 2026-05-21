@@ -12,7 +12,6 @@ use rand::{thread_rng, Rng};
 pub struct BeamSearch {
     no_size_sort: bool,
     max_ratio: f64,
-    abort_ratio: usize,
     expansion_width: usize,
     frontier_width: usize,
     rollout_steps: usize,
@@ -22,6 +21,7 @@ enum SearchStep {
     Trivial(ReductionState),
     Terminal(ReductionState),
     Hard(ReductionState, Vec<ReductionState>),
+    Aborted,
 }
 
 impl BeamSearch {
@@ -29,7 +29,6 @@ impl BeamSearch {
         Self {
             no_size_sort: config.search.no_size_sort,
             max_ratio: config.search.max_ratio,
-            abort_ratio: config.search.abort_ratio,
             expansion_width: config.expansion_width,
             frontier_width: config.frontier_width,
             rollout_steps: config.rollout_steps,
@@ -50,6 +49,7 @@ impl BeamSearch {
         let mut frontier = match self.compress_to_decision(ctx, init_state, size_limit, &mut init_max)? {
             SearchStep::Terminal(state) => return Ok(state),
             SearchStep::Hard(_, candidates) => vec![candidates],
+            SearchStep::Aborted => return Err("Initial state exceeds size limit".into()),
             SearchStep::Trivial(_) => {
                 unreachable!("compress_to_decision should not return Trivial")
             }
@@ -87,6 +87,14 @@ impl BeamSearch {
                         SearchStep::Terminal(state) => return Ok(state),
                         SearchStep::Hard(origin, candidates) => {
                             rollout_results.push((origin, candidates, local_max))
+                        }
+                        SearchStep::Aborted => {
+                            debug!(
+                                "{:<12} {:<20} {:>14} | Aborted",
+                                "[BEAM]",
+                                "[>] Rollout:",
+                                format!("b:{} e:{}", beam_idx, expansion_idx),
+                            );
                         }
                         SearchStep::Trivial(_) => {
                             unreachable!("rollout should end at a decision point")
@@ -169,6 +177,7 @@ impl BeamSearch {
                 SearchStep::Trivial(_) => {
                     unreachable!("compress_to_decision should not return Trivial")
                 }
+                SearchStep::Aborted => return Ok(SearchStep::Aborted),
             }
         }
         self.compress_to_decision(ctx, state, size_limit, local_max)
@@ -198,6 +207,7 @@ impl BeamSearch {
                     return Ok(SearchStep::Hard(origin, candidates));
                 }
                 SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
+                SearchStep::Aborted => return Ok(SearchStep::Aborted),
             }
         }
     }
@@ -222,7 +232,7 @@ impl BeamSearch {
             current_size,
         );
         *local_max = (*local_max).max(current_size);
-        let guard = SizeGuard::new(self.abort_ratio * current_size);
+        let guard = size_limit.map(SizeGuard::new);
         let mut occ_stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
         occ_stats.sort_by_key(|(v, count)| {
             if self.no_size_sort {
@@ -237,8 +247,7 @@ impl BeamSearch {
 
         for (var, _) in occ_stats {
             let mut engine = ReductionEngine::new("BEAM", ctx, state.clone(), None, size_limit);
-            if let Err(err) = engine.reduce_var(var, Some(&guard)) {
-                debug!("Var: {:?} failed. Error: {:?}", var, err);
+            if let Err(_) = engine.reduce_var(var, guard.as_ref()) {
                 continue;
             }
             *local_max = (*local_max).max(engine.state.poly.size());
@@ -279,7 +288,11 @@ impl BeamSearch {
             non_trivial.push(next_state);
         }
 
-        Ok(SearchStep::Hard(state.clone(), non_trivial))
+        if non_trivial.is_empty() {
+            Ok(SearchStep::Aborted)
+        }else {
+            Ok(SearchStep::Hard(state.clone(), non_trivial))
+        }
     }
 
     fn take_top_expansions(

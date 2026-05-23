@@ -24,6 +24,18 @@ enum SearchStep {
     Aborted,
 }
 
+struct FrontierEntry {
+    pool: Vec<ReductionState>,
+    hard_depth: u32,
+}
+
+struct RolloutOutcome {
+    origin: ReductionState,
+    pool: Vec<ReductionState>,
+    local_max: usize,
+    hard_depth: u32,
+}
+
 impl BeamSearch {
     pub fn new(config: BeamConfig) -> Self {
         Self {
@@ -46,9 +58,11 @@ impl BeamSearch {
             s.update_size(init_state.poly.size());
         }
         let mut init_max = 0;
-        let mut frontier = match self.compress_to_decision(ctx, init_state, size_limit, &mut init_max)? {
+        let mut frontier: Vec<FrontierEntry> = match self
+            .compress_to_decision(ctx, init_state, size_limit, &mut init_max)?
+        {
             SearchStep::Terminal(state) => return Ok(state),
-            SearchStep::Hard(_, candidates) => vec![candidates],
+            SearchStep::Hard(_, pool) => vec![FrontierEntry { pool, hard_depth: 0 }],
             SearchStep::Aborted => return Err("Initial state exceeds size limit".into()),
             SearchStep::Trivial(_) => {
                 unreachable!("compress_to_decision should not return Trivial")
@@ -59,13 +73,14 @@ impl BeamSearch {
         }
 
         loop {
-            let mut rollout_results: Vec<(ReductionState, Vec<ReductionState>, usize)> = Vec::new();
+            let mut outcomes: Vec<RolloutOutcome> = Vec::new();
 
-            for (beam_idx, candidates) in frontier.into_iter().enumerate() {
-                let pool_len = candidates.len();
-                let expansions = self.take_top_expansions(candidates, self.expansion_width);
+            for (beam_idx, entry) in frontier.into_iter().enumerate() {
+                let pool_len = entry.pool.len();
+                let expansions =
+                    self.take_top_expansions(entry.pool, self.expansion_width, entry.hard_depth);
                 debug!(
-                    "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {:?}",
+                    "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {:?} (hd:{})",
                     "[BEAM]",
                     "[>] Expand pool:",
                     format!("b:{}", beam_idx),
@@ -73,7 +88,8 @@ impl BeamSearch {
                     expansions
                         .iter()
                         .map(|state| state.global_seq.last().copied().unwrap_or(-1))
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>(),
+                    entry.hard_depth,
                 );
                 for (expansion_idx, candidate) in expansions.into_iter().enumerate() {
                     debug!(
@@ -83,11 +99,16 @@ impl BeamSearch {
                         format!("b:{} e:{}", beam_idx, expansion_idx),
                     );
                     let mut local_max = 0;
-                    match self.rollout(ctx, candidate, size_limit, &mut local_max)? {
+                    let mut hard_depth = entry.hard_depth + 1;
+                    match self.rollout(ctx, candidate, size_limit, &mut local_max, &mut hard_depth)?
+                    {
                         SearchStep::Terminal(state) => return Ok(state),
-                        SearchStep::Hard(origin, candidates) => {
-                            rollout_results.push((origin, candidates, local_max))
-                        }
+                        SearchStep::Hard(origin, pool) => outcomes.push(RolloutOutcome {
+                            origin,
+                            pool,
+                            local_max,
+                            hard_depth,
+                        }),
                         SearchStep::Aborted => {
                             debug!(
                                 "{:<12} {:<20} {:>14} | Aborted",
@@ -103,15 +124,15 @@ impl BeamSearch {
                 }
             }
 
-            if rollout_results.is_empty() {
+            if outcomes.is_empty() {
                 return Err("Beam search produced no frontier".into());
             }
 
-            rollout_results.sort_by_key(|(origin, _, _)| origin.poly.size());
-            rollout_results.truncate(self.frontier_width);
+            outcomes.sort_by_key(|o| o.origin.poly.size());
+            outcomes.truncate(self.frontier_width);
 
             if let Some(s) = stats.as_deref_mut() {
-                if let Some(&min_max) = rollout_results.iter().map(|(_, _, m)| m).min() {
+                if let Some(min_max) = outcomes.iter().map(|o| o.local_max).min() {
                     s.update_size(min_max);
                 }
             }
@@ -120,29 +141,29 @@ impl BeamSearch {
                 "{:<12} {:<20} {:>14} | Beam states: {}",
                 "[MAIN]",
                 "[*] Beam:",
-                format!("{}/{}", rollout_results.len(), self.frontier_width),
-                rollout_results
+                format!("{}/{}", outcomes.len(), self.frontier_width),
+                outcomes
                     .iter()
-                    .map(|(origin, _, _)| {
+                    .map(|o| {
                         format!(
-                            "p:{}/{} s:{} v:{}",
-                            origin.global_seq.len(),
-                            origin.var_domain.len(),
-                            origin.poly.size(),
-                            origin.global_seq.last().copied().unwrap_or(-1),
+                            "p:{}/{} s:{} v:{} hd:{}",
+                            o.origin.global_seq.len(),
+                            o.origin.var_domain.len(),
+                            o.origin.poly.size(),
+                            o.origin.global_seq.last().copied().unwrap_or(-1),
+                            o.hard_depth,
                         )
                     })
                     .collect::<Vec<_>>()
                     .join("; ")
             );
 
-            if rollout_results.is_empty() {
-                return Err("Beam search produced no expandable frontier".into());
-            }
-
-            frontier = rollout_results
+            frontier = outcomes
                 .into_iter()
-                .map(|(_, candidates, _)| candidates)
+                .map(|o| FrontierEntry {
+                    pool: o.pool,
+                    hard_depth: o.hard_depth,
+                })
                 .collect();
         }
     }
@@ -153,24 +174,27 @@ impl BeamSearch {
         mut state: ReductionState,
         size_limit: Option<usize>,
         local_max: &mut usize,
+        hard_depth: &mut u32,
     ) -> Result<SearchStep> {
         for step in 0..self.rollout_steps {
             match self.compress_to_decision(ctx, state, size_limit, local_max)? {
                 SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
                 SearchStep::Hard(_, candidates) => {
                     let pool_len = candidates.len();
-                    let mut candidates = self.take_top_expansions(candidates, 1);
+                    let mut candidates = self.take_top_expansions(candidates, 1, *hard_depth);
                     if candidates.is_empty() {
                         return Err("Hard state has no expandable candidates".into());
                     }
                     let picked = candidates.remove(0);
+                    *hard_depth += 1;
                     debug!(
-                        "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {}",
+                        "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {} (hd:{})",
                         "[BEAM]",
                         "[>] Rollout pick:",
                         format!("{}/{}", step + 1, self.rollout_steps),
                         pool_len,
-                        picked.global_seq.last().copied().unwrap_or(-1)
+                        picked.global_seq.last().copied().unwrap_or(-1),
+                        *hard_depth,
                     );
                     state = picked;
                 }
@@ -290,7 +314,7 @@ impl BeamSearch {
 
         if non_trivial.is_empty() {
             Ok(SearchStep::Aborted)
-        }else {
+        } else {
             Ok(SearchStep::Hard(state.clone(), non_trivial))
         }
     }
@@ -299,13 +323,15 @@ impl BeamSearch {
         &self,
         candidates: Vec<ReductionState>,
         limit: usize,
+        hard_depth: u32,
     ) -> Vec<ReductionState> {
         let mut rng = thread_rng();
+        let beta = 2.0_f64.powi(hard_depth.min(20) as i32);
         let mut scored: Vec<_> = candidates
             .into_iter()
             .map(|state| {
                 let ratio = state.poly_ratios.last().copied().unwrap_or(0.0);
-                let score = -ratio + sample_gumbel(&mut rng);
+                let score = -ratio * beta + sample_gumbel(&mut rng);
                 (score, state)
             })
             .collect();

@@ -52,6 +52,13 @@ pub struct BeamConfig {
         help = "Number of rollout steps used to evaluate each sampled expansion"
     )]
     pub rollout_steps: usize,
+
+    #[arg(
+        long,
+        default_value_t = 2.0,
+        help = "Annealing strength (>1.0): the longer the search stays stuck, the greedier it gets. Higher converges faster but explores less"
+    )]
+    pub anneal_base: f64,
 }
 
 #[derive(Args, Debug, Clone)]

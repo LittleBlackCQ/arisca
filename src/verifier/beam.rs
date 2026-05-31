@@ -15,7 +15,12 @@ pub struct BeamSearch {
     expansion_width: usize,
     frontier_width: usize,
     rollout_steps: usize,
+    anneal_base: f64,
 }
+
+const HEAT_PER_HARD: f64 = 1.0;
+const COOL_PER_TRIVIAL: f64 = 0.1;
+const HEAT_CAP: f64 = 20.0;
 
 enum SearchStep {
     Trivial(ReductionState),
@@ -24,16 +29,11 @@ enum SearchStep {
     Aborted,
 }
 
-struct FrontierEntry {
-    pool: Vec<ReductionState>,
-    hard_depth: u32,
-}
-
-struct RolloutOutcome {
+struct FrontierNode {
     origin: ReductionState,
     pool: Vec<ReductionState>,
     local_max: usize,
-    hard_depth: u32,
+    heat: f64,
 }
 
 impl BeamSearch {
@@ -44,6 +44,7 @@ impl BeamSearch {
             expansion_width: config.expansion_width,
             frontier_width: config.frontier_width,
             rollout_steps: config.rollout_steps,
+            anneal_base: config.anneal_base,
         }
     }
 
@@ -58,11 +59,17 @@ impl BeamSearch {
             s.update_size(init_state.poly.size());
         }
         let mut init_max = 0;
-        let mut frontier: Vec<FrontierEntry> = match self
-            .compress_to_decision(ctx, init_state, size_limit, &mut init_max)?
+        let mut init_heat = 0.0;
+        let mut frontier: Vec<FrontierNode> = match self
+            .compress_to_decision(ctx, init_state, size_limit, &mut init_max, &mut init_heat)?
         {
             SearchStep::Terminal(state) => return Ok(state),
-            SearchStep::Hard(_, pool) => vec![FrontierEntry { pool, hard_depth: 0 }],
+            SearchStep::Hard(origin, pool) => vec![FrontierNode {
+                origin,
+                pool,
+                local_max: init_max,
+                heat: 0.0,
+            }],
             SearchStep::Aborted => return Err("Initial state exceeds size limit".into()),
             SearchStep::Trivial(_) => {
                 unreachable!("compress_to_decision should not return Trivial")
@@ -73,14 +80,14 @@ impl BeamSearch {
         }
 
         loop {
-            let mut outcomes: Vec<RolloutOutcome> = Vec::new();
+            let mut outcomes: Vec<FrontierNode> = Vec::new();
 
             for (beam_idx, entry) in frontier.into_iter().enumerate() {
                 let pool_len = entry.pool.len();
                 let expansions =
-                    self.take_top_expansions(entry.pool, self.expansion_width, entry.hard_depth);
+                    self.take_top_expansions(entry.pool, self.expansion_width, entry.heat);
                 debug!(
-                    "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {:?} (hd:{})",
+                    "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {:?} (heat:{:.2})",
                     "[BEAM]",
                     "[>] Expand pool:",
                     format!("b:{}", beam_idx),
@@ -89,7 +96,7 @@ impl BeamSearch {
                         .iter()
                         .map(|state| state.global_seq.last().copied().unwrap_or(-1))
                         .collect::<Vec<_>>(),
-                    entry.hard_depth,
+                    entry.heat,
                 );
                 for (expansion_idx, candidate) in expansions.into_iter().enumerate() {
                     debug!(
@@ -99,15 +106,14 @@ impl BeamSearch {
                         format!("b:{} e:{}", beam_idx, expansion_idx),
                     );
                     let mut local_max = 0;
-                    let mut hard_depth = entry.hard_depth + 1;
-                    match self.rollout(ctx, candidate, size_limit, &mut local_max, &mut hard_depth)?
-                    {
+                    let mut heat = entry.heat + HEAT_PER_HARD;
+                    match self.rollout(ctx, candidate, size_limit, &mut local_max, &mut heat)? {
                         SearchStep::Terminal(state) => return Ok(state),
-                        SearchStep::Hard(origin, pool) => outcomes.push(RolloutOutcome {
+                        SearchStep::Hard(origin, pool) => outcomes.push(FrontierNode {
                             origin,
                             pool,
                             local_max,
-                            hard_depth,
+                            heat,
                         }),
                         SearchStep::Aborted => {
                             debug!(
@@ -146,25 +152,19 @@ impl BeamSearch {
                     .iter()
                     .map(|o| {
                         format!(
-                            "p:{}/{} s:{} v:{} hd:{}",
+                            "p:{}/{} s:{} v:{} heat:{:.2}",
                             o.origin.global_seq.len(),
                             o.origin.var_domain.len(),
                             o.origin.poly.size(),
                             o.origin.global_seq.last().copied().unwrap_or(-1),
-                            o.hard_depth,
+                            o.heat,
                         )
                     })
                     .collect::<Vec<_>>()
                     .join("; ")
             );
 
-            frontier = outcomes
-                .into_iter()
-                .map(|o| FrontierEntry {
-                    pool: o.pool,
-                    hard_depth: o.hard_depth,
-                })
-                .collect();
+            frontier = outcomes;
         }
     }
 
@@ -174,27 +174,27 @@ impl BeamSearch {
         mut state: ReductionState,
         size_limit: Option<usize>,
         local_max: &mut usize,
-        hard_depth: &mut u32,
+        heat: &mut f64,
     ) -> Result<SearchStep> {
         for step in 0..self.rollout_steps {
-            match self.compress_to_decision(ctx, state, size_limit, local_max)? {
+            match self.compress_to_decision(ctx, state, size_limit, local_max, heat)? {
                 SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
                 SearchStep::Hard(_, candidates) => {
                     let pool_len = candidates.len();
-                    let mut candidates = self.take_top_expansions(candidates, 1, *hard_depth);
+                    let mut candidates = self.take_top_expansions(candidates, 1, *heat);
                     if candidates.is_empty() {
                         return Err("Hard state has no expandable candidates".into());
                     }
                     let picked = candidates.remove(0);
-                    *hard_depth += 1;
+                    *heat += HEAT_PER_HARD;
                     debug!(
-                        "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {} (hd:{})",
+                        "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {} (heat:{:.2})",
                         "[BEAM]",
                         "[>] Rollout pick:",
                         format!("{}/{}", step + 1, self.rollout_steps),
                         pool_len,
                         picked.global_seq.last().copied().unwrap_or(-1),
-                        *hard_depth,
+                        *heat,
                     );
                     state = picked;
                 }
@@ -204,7 +204,7 @@ impl BeamSearch {
                 SearchStep::Aborted => return Ok(SearchStep::Aborted),
             }
         }
-        self.compress_to_decision(ctx, state, size_limit, local_max)
+        self.compress_to_decision(ctx, state, size_limit, local_max, heat)
     }
 
     fn compress_to_decision(
@@ -213,11 +213,13 @@ impl BeamSearch {
         mut state: ReductionState,
         size_limit: Option<usize>,
         local_max: &mut usize,
+        heat: &mut f64,
     ) -> Result<SearchStep> {
         loop {
             match self.probe_candidates(ctx, &state, size_limit, local_max)? {
                 SearchStep::Trivial(next_state) => {
                     state = next_state;
+                    *heat = (*heat - COOL_PER_TRIVIAL).max(0.0);
                     continue;
                 }
                 SearchStep::Hard(origin, candidates) => {
@@ -323,10 +325,10 @@ impl BeamSearch {
         &self,
         candidates: Vec<ReductionState>,
         limit: usize,
-        hard_depth: u32,
+        heat: f64,
     ) -> Vec<ReductionState> {
         let mut rng = thread_rng();
-        let beta = 2.0_f64.powi(hard_depth.min(20) as i32);
+        let beta = self.anneal_base.powf(heat.min(HEAT_CAP));
         let mut scored: Vec<_> = candidates
             .into_iter()
             .map(|state| {

@@ -4,9 +4,11 @@ pub mod cut;
 pub mod debug;
 pub mod extractor;
 pub mod gate;
+pub mod sat;
 pub mod sim;
 
 pub use basics::{Cone, Net, NetId, NetLit, Node, NodeId};
+pub use sat::SatContext;
 pub use extractor::{AdderExtractor, GenericExtractor, MajExtractor, Xor3Extractor, XorExtractor};
 pub use gate::Gate;
 

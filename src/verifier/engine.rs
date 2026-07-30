@@ -1,10 +1,10 @@
 use super::{
-    process_cone, ReductionAction, ReductionContext, ReductionMeta, ReductionPolicy,
-    ReductionState, ReductionStats, SizeGuard, Substitution, VarDomain,
+    ReductionAction, ReductionContext, ReductionMeta, ReductionPolicy, ReductionState,
+    ReductionStats, SizeGuard, Substitution, VarDomain, process_cone,
 };
+use crate::Result;
 use crate::bipoly::{Polynomial, VarId};
 use crate::json::ToJson;
-use crate::Result;
 
 use log::debug;
 
@@ -116,7 +116,7 @@ impl<'a> ReductionEngine<'a> {
                     self.state.poly.clone(),
                     *is_conv,
                     self.ctx,
-                    None,
+                    self.size_limit,
                     self.state.flip_manager.as_mut(),
                 )?;
                 self.state.poly = new_poly;

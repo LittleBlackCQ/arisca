@@ -1,5 +1,5 @@
-pub mod engine;
 pub mod beam;
+pub mod engine;
 pub mod flip;
 pub mod guard;
 pub mod meta;
@@ -8,8 +8,8 @@ pub mod spec;
 pub mod stats;
 pub mod topo;
 
-use engine::ReductionEngine;
 use beam::BeamSearch;
+use engine::ReductionEngine;
 use flip::FlipManager;
 use guard::SizeGuard;
 use meta::ReductionMeta;
@@ -144,9 +144,9 @@ pub fn init_poly_map(circuit: &Circuit, var: &[VarId]) -> HashMap<VarId, Polynom
                 res[0] += &input_polys[0] + &input_polys[1] - (&input_polys[0] * &input_polys[1]);
             }
             Gate::Xor => {
-                res[0] += &input_polys[0]
-                    + &input_polys[1]
-                    - ((&input_polys[0] * &input_polys[1]) * Polynomial::from_constant(two.clone()));
+                res[0] += &input_polys[0] + &input_polys[1]
+                    - ((&input_polys[0] * &input_polys[1])
+                        * Polynomial::from_constant(two.clone()));
             }
             Gate::Xor3 => {
                 let ab = &input_polys[0] * &input_polys[1];
@@ -193,22 +193,22 @@ pub fn init_poly_map(circuit: &Circuit, var: &[VarId]) -> HashMap<VarId, Polynom
     poly_map
 }
 
-pub fn find_ffcc(circuit: &Circuit, vars: &[VarId], sensitivity: u8) -> Vec<(Cone, bool)> {
+pub fn find_ffcc(circuit: &Circuit, vars: &[VarId], pair_ratio_threshold: u8) -> Vec<(Cone, bool)> {
     let terminals: HashSet<NetId> = circuit
         .nets()
         .iter()
         .enumerate()
         .filter_map(|(net_id, net)| {
             if let Some(driver) = net.driver() {
-                if circuit.nodes_at(driver).is_multioutput() {
+                if *circuit.nodes_at(driver).gate() != Gate::And {
                     None
-                } else if net.loads().len() > 1
+                } else if net.loads().len() != 1
                     || circuit
                         .outputs()
                         .iter()
                         .find(|l| l.net() == net_id)
                         .is_some()
-                    || circuit.nodes_at(net.loads()[0]).is_multioutput()
+                    || *circuit.nodes_at(net.loads()[0]).gate() != Gate::And
                 {
                     Some(net_id)
                 } else {
@@ -230,7 +230,7 @@ pub fn find_ffcc(circuit: &Circuit, vars: &[VarId], sensitivity: u8) -> Vec<(Con
                     if net_id != root && terminals.contains(&net_id) {
                         true
                     } else if let Some(driver) = net.driver() {
-                        circuit.nodes_at(driver).is_multioutput()
+                        *circuit.nodes_at(driver).gate() != Gate::And
                     } else {
                         true
                     }
@@ -254,7 +254,9 @@ pub fn find_ffcc(circuit: &Circuit, vars: &[VarId], sensitivity: u8) -> Vec<(Con
                 let mut visited: HashSet<NetId> = HashSet::new();
                 while let Some(curr_cone) = queue.pop() {
                     for &input_net in curr_cone.inputs.iter() {
-                        if visited.contains(&input_net) { continue; }
+                        if visited.contains(&input_net) {
+                            continue;
+                        }
                         visited.insert(input_net);
                         let should_expand = root_to_cone
                             .get(&input_net)
@@ -275,7 +277,7 @@ pub fn find_ffcc(circuit: &Circuit, vars: &[VarId], sensitivity: u8) -> Vec<(Con
                     .filter(|&(a, b)| b < 0 && (b - a) == 1)
                     .count()
                     * 20
-                    > final_inputs.len() * sensitivity as usize; // sensitivity: 0-10
+                    > final_inputs.len() * pair_ratio_threshold as usize;
 
                 if is_conv {
                     fn get_depth(
@@ -395,10 +397,9 @@ pub fn process_cone(
     size_limit: Option<usize>,
     external_flip: Option<&mut FlipManager>,
 ) -> Result<(Polynomial, Vec<VarId>, Vec<f64>)> {
-    let size_limit = size_limit.unwrap_or(poly.size());
     let run_sub = |p: Polynomial,
                    dom: Domain,
-                   limit: usize,
+                   limit: Option<usize>,
                    policy: &mut dyn ReductionPolicy|
      -> Result<ReductionState> {
         let init_size = p.size();
@@ -410,8 +411,7 @@ pub fn process_cone(
             poly_ratios: Vec::new(),
             global_seq: Vec::new(),
         };
-        let engine =
-            ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, None, Some(limit));
+        let engine = ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, None, limit);
         engine.run(policy)
     };
     let state = if is_conv {
@@ -421,7 +421,12 @@ pub fn process_cone(
                 .map(|&n| ctx.vars[n])
                 .collect(),
         ));
-        run_sub(poly, domain, size_limit * 10, &mut DefaultPolicy {})?
+        run_sub(
+            poly,
+            domain,
+            size_limit.map(|limit| limit.saturating_mul(10)),
+            &mut DefaultPolicy {},
+        )?
     } else {
         let adj = build_cone_adj(cone, ctx);
         let topo = TopoVar::new(adj);
@@ -458,13 +463,12 @@ pub fn process_cone(
                 _ => SearchConfig {
                     max_ratio: 0.01,
                     abort_ratio: 5,
-                    no_size_sort: false,
                 },
             };
             run_sub(
                 poly,
                 Domain::Topo(topo),
-                size_limit * 10,
+                size_limit.map(|limit| limit.saturating_mul(10)),
                 &mut LazyGreedyPolicy::new(search),
             )
         })?
@@ -475,11 +479,17 @@ pub fn process_cone(
     Ok((state.poly, state.global_seq, state.poly_ratios))
 }
 
-pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Result<Polynomial> {
+pub fn verify(
+    circuit: &Circuit,
+    cfg: &Config,
+    stats: &mut ReductionStats,
+    size_limit: Option<usize>,
+) -> Result<Polynomial> {
     let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
     let reduction_cfg = &cfg.reduction;
 
     let vars = init_vars(circuit);
+    let start_poly = spec.build_golden(circuit.inputs(), circuit.outputs(), &vars);
     let modulus = spec.modulus(circuit.outputs());
     let mut substitutions = HashMap::new();
     for (v, p) in init_poly_map(circuit, &vars) {
@@ -496,7 +506,7 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
         substitutions,
     };
 
-    for (cone, is_conv) in find_ffcc(circuit, &vars, cfg.revsca_sensitivity) {
+    for (cone, is_conv) in find_ffcc(circuit, &vars, cfg.cone_expansion.pair_ratio_threshold()) {
         let root_var = vars[cone.root];
         final_adj.insert(root_var, cone.inputs.iter().map(|i| vars[*i]).collect());
         if cfg.delay {
@@ -508,14 +518,8 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
             }
         } else {
             if let Some(Substitution::Poly(base_p)) = main_ctx.substitutions.remove(&root_var) {
-                let (optimized, _, _) = process_cone(
-                    &cone,
-                    base_p,
-                    is_conv,
-                    &main_ctx,
-                    Some(cfg.size_limit),
-                    None,
-                )?;
+                let (optimized, _, _) =
+                    process_cone(&cone, base_p, is_conv, &main_ctx, size_limit, None)?;
                 main_ctx
                     .substitutions
                     .insert(root_var, Substitution::Poly(optimized));
@@ -527,7 +531,7 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
         circuit
             .nodes()
             .iter()
-            .filter(|n| n.outputs().len() > 1)
+            .filter(|n| *n.gate() != Gate::And)
             .flat_map(|n| {
                 let inputs: Vec<VarId> = n.inputs().iter().map(|l| vars[l.net()]).collect();
 
@@ -540,7 +544,6 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
             }),
     );
 
-    let start_poly = spec.build_golden(circuit.inputs(), circuit.outputs(), &vars);
     let main_state = ReductionState {
         init_poly_size: start_poly.size(),
         poly_ratios: Vec::new(),
@@ -551,9 +554,7 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
             ReductionConfig::Random
             | ReductionConfig::Heuristic(_)
             | ReductionConfig::Beam(_)
-            | ReductionConfig::Portfolio(_) => {
-                Domain::Topo(TopoVar::new(final_adj))
-            }
+            | ReductionConfig::Portfolio(_) => Domain::Topo(TopoVar::new(final_adj)),
         },
         flip_manager: if cfg.flip {
             Some(FlipManager::new())
@@ -564,8 +565,9 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
     };
 
     let state = match reduction_cfg {
-        ReductionConfig::Beam(beam_cfg) => BeamSearch::new(beam_cfg.clone())
-        .run(&main_ctx, main_state, Some(stats), Some(cfg.size_limit))?,
+        ReductionConfig::Beam(beam_cfg) => {
+            BeamSearch::new(beam_cfg.clone()).run(&main_ctx, main_state, Some(stats), size_limit)?
+        }
         _ => {
             let mut main_policy: Box<dyn ReductionPolicy> = match reduction_cfg {
                 ReductionConfig::Bfs | ReductionConfig::Dfs => Box::new(DefaultPolicy {}),
@@ -573,13 +575,8 @@ pub fn verify(circuit: &Circuit, cfg: &Config, stats: &mut ReductionStats) -> Re
                 ReductionConfig::Heuristic(search) => Box::new(LazyGreedyPolicy::new(*search)),
                 ReductionConfig::Beam(_) | ReductionConfig::Portfolio(_) => unreachable!(),
             };
-            let engine = ReductionEngine::new(
-                "MAIN",
-                &main_ctx,
-                main_state,
-                Some(stats),
-                Some(cfg.size_limit),
-            );
+            let engine =
+                ReductionEngine::new("MAIN", &main_ctx, main_state, Some(stats), size_limit);
             engine.run(&mut *main_policy)?
         }
     };

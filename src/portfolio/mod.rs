@@ -1,4 +1,4 @@
-use crate::config::{Config, ReductionConfig};
+use crate::config::{ConeExpansion, Config, ReductionConfig};
 use crate::{
     Result,
     bipoly::Polynomial,
@@ -25,6 +25,9 @@ struct WorkerArgs {
 
     #[arg(long, default_value_t = false)]
     delay: bool,
+
+    #[arg(long, value_enum)]
+    cone_expansion: Option<ConeExpansion>,
 
     #[command(subcommand)]
     reduction: ReductionConfig,
@@ -54,6 +57,9 @@ impl Portfolio {
             let mut worker_cfg = cfg.clone();
             worker_cfg.flip = worker_args.flip;
             worker_cfg.delay = worker_args.delay;
+            if let Some(cone_expansion) = worker_args.cone_expansion {
+                worker_cfg.cone_expansion = cone_expansion;
+            }
             worker_cfg.reduction = worker_args.reduction;
             configs.push((worker_name.clone(), worker_cfg));
         }
@@ -75,7 +81,7 @@ impl Portfolio {
 
             spawn(move || {
                 let mut local_stats = ReductionStats::new();
-                let result = verify(&circuit_clone, &cfg, &mut local_stats);
+                let result = verify(&circuit_clone, &cfg, &mut local_stats, Some(cfg.size_limit));
                 let _ = tx_clone.send((result, local_stats, worker_name));
             });
         }

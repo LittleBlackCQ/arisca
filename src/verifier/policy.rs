@@ -1,4 +1,6 @@
-use super::{ReductionEngine, ReductionState, SizeGuard, Substitution, VarDomain, build_occurrence_stats};
+use super::{
+    ReductionEngine, ReductionState, SizeGuard, Substitution, VarDomain, build_occurrence_stats,
+};
 use crate::config::SearchConfig;
 use crate::{
     Result,
@@ -48,7 +50,6 @@ impl ReductionPolicy for RandomPolicy {
 }
 
 pub struct LazyGreedyPolicy {
-    no_size_sort: bool,
     max_ratio: f64,
     abort_ratio: usize,
     penalty: HashMap<VarId, u32>,
@@ -72,28 +73,23 @@ impl ReductionPolicy for LazyGreedyPolicy {
         let current_size = engine.state.poly.size();
         let mut best_candidate: Option<(f64, VarId, ReductionState)> = None;
 
-        let guard = SizeGuard::new(self.abort_ratio * current_size);
+        let guard = SizeGuard::new(current_size.saturating_mul(self.abort_ratio));
         for &var in &candidates {
             if let Err(err) = engine.reduce_var(var, Some(&guard)) {
                 debug!("Var: {:?} failed. Error: {:?}", var, err);
                 engine.state = origin_state.clone();
                 continue;
             }
-            let ratio = engine
-                .state
-                .poly_ratios
-                .last()
-                .copied()
-                .unwrap_or_else(|| {
-                    debug!(
-                        "{:<12} {:<20} {:>14} | Missing ratio for var {}",
-                        format!("[{}]", engine.name),
-                        "[!] Ratio fallback:",
-                        "-",
-                        var
-                    );
-                    (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64
-                });
+            let ratio = engine.state.poly_ratios.last().copied().unwrap_or_else(|| {
+                debug!(
+                    "{:<12} {:<20} {:>14} | Missing ratio for var {}",
+                    format!("[{}]", engine.name),
+                    "[!] Ratio fallback:",
+                    "-",
+                    var
+                );
+                (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64
+            });
             debug!(
                 "{:<12} {:<20} {:>14} | Ratio: {:.3}",
                 format!("[{}]", engine.name),
@@ -140,7 +136,6 @@ impl ReductionPolicy for LazyGreedyPolicy {
 impl LazyGreedyPolicy {
     pub fn new(config: SearchConfig) -> Self {
         LazyGreedyPolicy {
-            no_size_sort: config.no_size_sort,
             max_ratio: config.max_ratio,
             abort_ratio: config.abort_ratio,
             penalty: HashMap::new(),
@@ -155,13 +150,8 @@ impl LazyGreedyPolicy {
     ) -> Vec<VarId> {
         let mut stats = build_occurrence_stats(candidates, poly);
         stats.sort_by_key(|(v, count)| {
-            let count = if self.no_size_sort {
-                *count
-            } else {
-                let sub_size = substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
-                count * sub_size
-            };
-            // avoid overflow here
+            let sub_size = substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
+            let count = count.saturating_mul(sub_size);
             count.saturating_mul(*self.penalty.entry(*v).or_insert(1))
         });
         stats.into_iter().map(|(v, _)| v).collect()

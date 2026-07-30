@@ -1,16 +1,15 @@
 use super::{
-    build_occurrence_stats, ReductionContext, ReductionEngine, ReductionState, ReductionStats,
-    SizeGuard,
+    ReductionContext, ReductionEngine, ReductionState, ReductionStats, SizeGuard,
+    build_occurrence_stats,
 };
+use crate::Result;
 use crate::config::BeamConfig;
 use crate::verifier::topo::VarDomain;
-use crate::Result;
 
 use log::debug;
-use rand::{thread_rng, Rng};
+use rand::{Rng, thread_rng};
 
 pub struct BeamSearch {
-    no_size_sort: bool,
     max_ratio: f64,
     expansion_width: usize,
     frontier_width: usize,
@@ -39,7 +38,6 @@ struct FrontierNode {
 impl BeamSearch {
     pub fn new(config: BeamConfig) -> Self {
         Self {
-            no_size_sort: config.search.no_size_sort,
             max_ratio: config.search.max_ratio,
             expansion_width: config.expansion_width,
             frontier_width: config.frontier_width,
@@ -60,9 +58,13 @@ impl BeamSearch {
         }
         let mut init_max = 0;
         let mut init_heat = 0.0;
-        let mut frontier: Vec<FrontierNode> = match self
-            .compress_to_decision(ctx, init_state, size_limit, &mut init_max, &mut init_heat)?
-        {
+        let mut frontier: Vec<FrontierNode> = match self.compress_to_decision(
+            ctx,
+            init_state,
+            size_limit,
+            &mut init_max,
+            &mut init_heat,
+        )? {
             SearchStep::Terminal(state) => return Ok(state),
             SearchStep::Hard(origin, pool) => vec![FrontierNode {
                 origin,
@@ -261,12 +263,8 @@ impl BeamSearch {
         let guard = size_limit.map(SizeGuard::new);
         let mut occ_stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
         occ_stats.sort_by_key(|(v, count)| {
-            if self.no_size_sort {
-                *count
-            } else {
-                let sub_size = ctx.substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
-                count * sub_size
-            }
+            let sub_size = ctx.substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
+            count.saturating_mul(sub_size)
         });
 
         let mut non_trivial = Vec::new();

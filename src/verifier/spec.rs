@@ -1,7 +1,7 @@
 use crate::bipoly::{Polynomial, VarId};
 use crate::circuit::{NetId, NetLit};
 
-use log::{info, warn};
+use log::warn;
 use regex::Regex;
 use rug::Integer;
 
@@ -43,14 +43,34 @@ impl ArithmeticSpec {
     }
 
     fn build_output_poly(outputs: &[NetLit], vars: &[VarId], is_signed: bool) -> Polynomial {
-        let out_vars: Vec<VarId> = outputs.iter().map(|o| vars[o.net()]).collect();
-        let mut poly = Self::bits_to_poly_signed(&out_vars, is_signed);
-        for out in outputs {
-            if out.negative() {
-                poly.neg_var(&vars[out.net()]);
-            }
+        Self::output_bits_to_poly_signed(outputs, vars, is_signed)
+    }
+
+    fn output_bit_to_poly(output: &NetLit, vars: &[VarId]) -> Polynomial {
+        let var = Polynomial::from_var(vars[output.net()], Integer::from(1));
+        if output.negative() {
+            Polynomial::from_constant(Integer::from(1)) - var
+        } else {
+            var
         }
-        poly
+    }
+
+    fn output_bits_to_poly_signed(
+        outputs: &[NetLit],
+        vars: &[VarId],
+        is_signed: bool,
+    ) -> Polynomial {
+        if let Some((msb, rest)) = outputs.split_last() {
+            let msb = Self::output_bit_to_poly(msb, vars);
+            let init = if is_signed { -msb } else { msb };
+
+            rest.iter().rev().fold(init, |acc, output| {
+                acc * Polynomial::from_constant(Integer::from(2))
+                    + Self::output_bit_to_poly(output, vars)
+            })
+        } else {
+            Polynomial::new()
+        }
     }
 
     fn parse_recursive(
@@ -76,24 +96,16 @@ impl ArithmeticSpec {
         let mut lhs = if token == "-" {
             // Unary negation: binds tighter than all binary operators
             let inner = Self::parse_recursive(
-                tokens,
-                3,
-                cursor,
-                input_offset,
-                max_input_offset,
-                output_offset,
-                max_output_offset,
+                tokens, 3, cursor,
+                input_offset, max_input_offset,
+                output_offset, max_output_offset,
             )?;
             SpecExpr::Neg(Box::new(inner))
         } else if token == "(" {
             let node = Self::parse_recursive(
-                tokens,
-                0,
-                cursor,
-                input_offset,
-                max_input_offset,
-                output_offset,
-                max_output_offset,
+                tokens, 0, cursor,
+                input_offset, max_input_offset,
+                output_offset, max_output_offset,
             )?;
             if next(cursor) != Some(")") {
                 return Err("Missing ')'".to_string());
@@ -167,13 +179,9 @@ impl ArithmeticSpec {
             }
             let op = next(cursor).unwrap();
             let rhs = Self::parse_recursive(
-                tokens,
-                prec + 1,
-                cursor,
-                input_offset,
-                max_input_offset,
-                output_offset,
-                max_output_offset,
+                tokens, prec + 1, cursor,
+                input_offset, max_input_offset,
+                output_offset, max_output_offset,
             )?;
             lhs = match op {
                 "+" => SpecExpr::Add(Box::new(lhs), Box::new(rhs)),
@@ -254,12 +262,8 @@ impl ArithmeticSpec {
     fn split_io_expr(expr: &SpecExpr) -> (Option<SpecExpr>, Option<SpecExpr>) {
         match expr {
             SpecExpr::Const(c) => (None, Some(SpecExpr::Const(c.clone()))),
-            SpecExpr::Var {
-                is_output: true, ..
-            } => (Some(expr.clone()), None),
-            SpecExpr::Var {
-                is_output: false, ..
-            } => (None, Some(expr.clone())),
+            SpecExpr::Var { is_output: true, .. } => (Some(expr.clone()), None),
+            SpecExpr::Var { is_output: false, .. } => (None, Some(expr.clone())),
             SpecExpr::Add(l, r) => {
                 let (lo, li) = Self::split_io_expr(l);
                 let (ro, ri) = Self::split_io_expr(r);
@@ -311,17 +315,11 @@ impl ArithmeticSpec {
                 is_output,
             } => {
                 if *is_output {
-                    let slice: Vec<VarId> = outputs[*offset..offset + width]
-                        .iter()
-                        .map(|o| vars[o.net()])
-                        .collect();
-                    let mut poly = Self::bits_to_poly_signed(&slice, self.is_signed);
-                    for out in &outputs[*offset..offset + width] {
-                        if out.negative() {
-                            poly.neg_var(&vars[out.net()]);
-                        }
-                    }
-                    poly
+                    Self::output_bits_to_poly_signed(
+                        &outputs[*offset..*offset + *width],
+                        vars,
+                        self.is_signed,
+                    )
                 } else {
                     let slice: Vec<VarId> = inputs[*offset..offset + width]
                         .iter()
@@ -331,15 +329,20 @@ impl ArithmeticSpec {
                 }
             }
             SpecExpr::Add(l, r) => {
-                self.eval_ast(inputs, outputs, l, vars) + self.eval_ast(inputs, outputs, r, vars)
+                self.eval_ast(inputs, outputs, l, vars)
+                    + self.eval_ast(inputs, outputs, r, vars)
             }
             SpecExpr::Sub(l, r) => {
-                self.eval_ast(inputs, outputs, l, vars) - self.eval_ast(inputs, outputs, r, vars)
+                self.eval_ast(inputs, outputs, l, vars)
+                    - self.eval_ast(inputs, outputs, r, vars)
             }
             SpecExpr::Mul(l, r) => {
-                self.eval_ast(inputs, outputs, l, vars) * self.eval_ast(inputs, outputs, r, vars)
+                self.eval_ast(inputs, outputs, l, vars)
+                    * self.eval_ast(inputs, outputs, r, vars)
             }
-            SpecExpr::Neg(e) => -self.eval_ast(inputs, outputs, e, vars),
+            SpecExpr::Neg(e) => {
+                -self.eval_ast(inputs, outputs, e, vars)
+            }
         }
     }
 
@@ -360,13 +363,9 @@ impl ArithmeticSpec {
 
             let mut cursor = 0;
             let minu = Self::parse_recursive(
-                left_tokens,
-                0,
-                &mut cursor,
-                &mut input_offset,
-                &mut max_input_offset,
-                &mut output_offset,
-                &mut max_output_offset,
+                left_tokens, 0, &mut cursor,
+                &mut input_offset, &mut max_input_offset,
+                &mut output_offset, &mut max_output_offset,
             )?;
             if cursor < left_tokens.len() {
                 return Err(format!(
@@ -377,13 +376,9 @@ impl ArithmeticSpec {
 
             cursor = 0;
             let sub = Self::parse_recursive(
-                right_tokens,
-                0,
-                &mut cursor,
-                &mut input_offset,
-                &mut max_input_offset,
-                &mut output_offset,
-                &mut max_output_offset,
+                right_tokens, 0, &mut cursor,
+                &mut input_offset, &mut max_input_offset,
+                &mut output_offset, &mut max_output_offset,
             )?;
             if cursor < right_tokens.len() {
                 return Err(format!(
@@ -405,13 +400,9 @@ impl ArithmeticSpec {
 
             let mut cursor = 0;
             let expr = Self::parse_recursive(
-                &tokens,
-                0,
-                &mut cursor,
-                &mut input_offset,
-                &mut max_input_offset,
-                &mut output_offset,
-                &mut max_output_offset,
+                &tokens, 0, &mut cursor,
+                &mut input_offset, &mut max_input_offset,
+                &mut output_offset, &mut max_output_offset,
             )?;
 
             if cursor < tokens.len() {
@@ -427,9 +418,7 @@ impl ArithmeticSpec {
                 let (minu, sub) = Self::split_io_expr(&expr);
 
                 if minu.is_some() && sub.is_none() {
-                    warn!(
-                        "Only output variables found without '='; input side will use default interpretation."
-                    );
+                    warn!("Only output variables found without '='; input side will use default interpretation.");
                 }
 
                 let (ei, eo) = Self::count_var_widths(&expr);
@@ -463,10 +452,17 @@ impl ArithmeticSpec {
         }
     }
 
-    pub fn build_golden(&self, inputs: &[NetId], outputs: &[NetLit], vars: &[VarId]) -> Polynomial {
+    pub fn build_golden(
+        &self,
+        inputs: &[NetId],
+        outputs: &[NetLit],
+        vars: &[VarId],
+    ) -> Polynomial {
         let minu_poly = match &self.minuend {
             Some(minu) => {
-                if self.total_output_width > 0 && self.total_output_width != outputs.len() {
+                if self.total_output_width > 0
+                    && self.total_output_width != outputs.len()
+                {
                     warn!(
                         "Output width mismatch: spec expects {} output bits, circuit has {}.",
                         self.total_output_width,
@@ -480,7 +476,9 @@ impl ArithmeticSpec {
 
         let sub_poly = match &self.subtrahend {
             Some(sub) => {
-                if self.total_input_width > 0 && self.total_input_width != inputs.len() {
+                if self.total_input_width > 0
+                    && self.total_input_width != inputs.len()
+                {
                     warn!(
                         "Input width mismatch: spec expects {} input bits, circuit has {}.",
                         self.total_input_width,
@@ -511,25 +509,20 @@ impl ArithmeticSpec {
         };
 
         let result = minu_poly - sub_poly;
-        let modulus_str = match self.modulus(outputs) {
-            Some(m) => format!("2^{}", m.significant_bits() - 1),
-            None => "none".to_string(),
-        };
-        let poly_str = format!("{:?}", result);
-        let poly_display = if poly_str.len() > 200 {
-            let head: String = poly_str.chars().take(120).collect();
-            let tail: String = poly_str
-                .chars()
-                .skip(poly_str.chars().count() - 80)
-                .collect();
-            format!("{} ... {}", head, tail)
-        } else {
-            poly_str
-        };
-        info!(
-            "Spec polynomial: {}, modulus: {}",
-            poly_display, modulus_str
-        );
+        // use log::info;
+        // let modulus_str = match self.modulus(outputs) {
+        //     Some(m) => format!("2^{}", m.significant_bits() - 1),
+        //     None => "none".to_string(),
+        // };
+        // let poly_str = format!("{:?}", result);
+        // let poly_display = if poly_str.len() > 200 {
+        //     let head: String = poly_str.chars().take(120).collect();
+        //     let tail: String = poly_str.chars().skip(poly_str.chars().count() - 80).collect();
+        //     format!("{} ... {}", head, tail)
+        // } else {
+        //     poly_str
+        // };
+        // info!("Spec polynomial: {}, modulus: {}", poly_display, modulus_str);
         result
     }
 
@@ -589,7 +582,8 @@ mod tests {
 
     #[test]
     fn test_divider_spec() {
-        let spec = ArithmeticSpec::new(Some("[32] = o[32]*[32] + o[32]"), false).unwrap();
+        let spec =
+            ArithmeticSpec::new(Some("[32] = o[32]*[32] + o[32]"), false).unwrap();
         assert!(spec.minuend.is_some());
         assert!(spec.subtrahend.is_some());
         assert_eq!(spec.total_input_width, 64);
@@ -605,7 +599,8 @@ mod tests {
 
     #[test]
     fn test_explicit_offsets() {
-        let spec = ArithmeticSpec::new(Some("o[32:32] + o[16:0] = [16:0]*[16:16]"), false).unwrap();
+        let spec =
+            ArithmeticSpec::new(Some("o[32:32] + o[16:0] = [16:0]*[16:16]"), false).unwrap();
         assert!(spec.minuend.is_some());
         assert!(spec.subtrahend.is_some());
         assert_eq!(spec.total_output_width, 48);
@@ -615,7 +610,8 @@ mod tests {
     #[test]
     fn test_binary_subtraction() {
         // o[128] - [64]*[64]: output minus product, no '='
-        let spec = ArithmeticSpec::new(Some("o[128] - [64]*[64]"), false).unwrap();
+        let spec =
+            ArithmeticSpec::new(Some("o[128] - [64]*[64]"), false).unwrap();
         assert!(spec.minuend.is_some());
         assert!(spec.subtrahend.is_some());
         assert_eq!(spec.total_output_width, 128);
@@ -634,7 +630,8 @@ mod tests {
     #[test]
     fn test_equation_with_subtraction() {
         // o[16] = [8]*[8] - [4]
-        let spec = ArithmeticSpec::new(Some("o[16] = [8]*[8] - [4]"), true).unwrap();
+        let spec =
+            ArithmeticSpec::new(Some("o[16] = [8]*[8] - [4]"), true).unwrap();
         assert!(spec.minuend.is_some());
         assert!(spec.subtrahend.is_some());
         assert_eq!(spec.total_output_width, 16);

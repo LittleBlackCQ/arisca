@@ -1,4 +1,5 @@
 use log::info;
+use clap::Parser;
 
 use arisca::{
     Result,
@@ -6,7 +7,7 @@ use arisca::{
 };
 
 fn main() -> Result<()> {
-    let cfg = Config::parse_args();
+    let cfg = Config::parse();
     init_logger(cfg.log_file.as_ref());
 
     info!("Verifying circuit file {:?}", cfg.path);

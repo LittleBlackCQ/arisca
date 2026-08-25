@@ -26,15 +26,22 @@ cargo build --release
 Arisca processes AIGER (.aig) files.
 
 ```bash
-cargo run --release --bin arisca <AIG_FILE> [OPTIONS] <COMMAND>
+cargo run --release --bin arisca <AIG_FILE> [OPTIONS] [COMMAND]
 ```
 
 ### Default
 
-When no `--spec` is given, Arisca assumes the circuit is a **multiplier**: it splits the input bits into two equal-width halves (e.g. a 128-input-bit circuit becomes 64×64), interprets both as unsigned integers, and checks that the full output (no truncation) equals their product.
+When no command is given, Arisca uses the heuristic reduction mode. When no `--spec` is given, Arisca assumes the circuit is a **multiplier**: it splits the input bits into two equal-width halves (e.g. a 128-input-bit circuit becomes 64×64), interprets both as unsigned integers, and checks that the full output (no truncation) equals their product.
 
 ```bash
-cargo run --release --bin arisca examples/multiplier_simple.aig heuristic
+cargo run --release --bin arisca examples/multiplier_simple.aig
+```
+
+Beam-specific options are grouped under the `beam` command:
+
+```bash
+cargo run --release --bin arisca examples/multiplier_simple.aig \
+  beam --expansion-width 3 --frontier-width 3 --rollout-steps 2
 ```
 
 ### Specifying the arithmetic function with `--spec`

@@ -1,69 +1,102 @@
-use crate::config::{ConeExpansion, Config, ReductionConfig};
+use crate::config::Config;
 use crate::{
     Result,
     bipoly::Polynomial,
     circuit::Circuit,
-    verifier::{ReductionStats, verify},
+    verifier::{ReductionStats, verify_with_cancel},
 };
-use clap::Parser;
-use log::{error, info};
+use clap::{Parser, ValueEnum};
+
+use log::info;
+use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, mpsc},
+    fs,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread::spawn,
 };
-
-const PORTFOLIO_CONFIG: &str = include_str!("portfolio.toml");
-
-type WorkerMap = BTreeMap<String, String>;
-type PortfolioProfiles = BTreeMap<String, WorkerMap>;
-
-#[derive(Parser, Debug, Clone)]
-struct WorkerArgs {
-    #[arg(long, default_value_t = false)]
-    flip: bool,
-
-    #[arg(long, default_value_t = false)]
-    delay: bool,
-
-    #[arg(long, value_enum)]
-    cone_expansion: Option<ConeExpansion>,
-
-    #[command(subcommand)]
-    reduction: ReductionConfig,
-}
 
 pub struct Portfolio {
     configs: Vec<(String, Config)>,
 }
 
+#[derive(Deserialize)]
+struct PortfolioConfig {
+    workers: Vec<String>,
+}
+
+fn value_name(value: &impl ValueEnum) -> String {
+    value.to_possible_value().unwrap().get_name().to_owned()
+}
+
+fn base_args(cfg: &Config) -> Vec<String> {
+    let mut args = vec![
+        "worker".into(),
+        cfg.path.to_string_lossy().into_owned(),
+        format!("--size-limit={}", cfg.size_limit),
+        format!("--cone-expansion={}", value_name(&cfg.cone_expansion)),
+        format!(
+            "--extract={}",
+            cfg.extract
+                .iter()
+                .map(value_name)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    ];
+    args.extend(
+        [
+            cfg.log_file
+                .as_ref()
+                .map(|path| format!("--log-file={}", path.to_string_lossy())),
+            cfg.meta_file
+                .as_ref()
+                .map(|path| format!("--meta-file={}", path.to_string_lossy())),
+            cfg.spec_str.as_ref().map(|spec| format!("--spec={spec}")),
+            cfg.signed.then(|| "--signed".into()),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    args
+}
+
 impl Portfolio {
     pub fn new(cfg: Config) -> Result<Self> {
-        let profiles = load_profiles()?;
-        let profile = match &cfg.reduction {
-            ReductionConfig::Portfolio(portfolio) => portfolio.profile.as_str(),
-            _ => return Err("Portfolio::new called without portfolio reduction mode".into()),
-        };
-        let workers = profiles
-            .get(profile)
-            .ok_or_else(|| format!("Portfolio profile {:?} not found.", profile))?;
-
-        let mut configs = Vec::new();
-        for (worker_name, args) in workers {
-            info!("{} with args: {:?}", worker_name, args);
-            let worker_args = parse_worker_args(args)
-                .map_err(|err| format!("Failed to parse worker {:?}: {err}", worker_name))?;
-
-            let mut worker_cfg = cfg.clone();
-            worker_cfg.flip = worker_args.flip;
-            worker_cfg.delay = worker_args.delay;
-            if let Some(cone_expansion) = worker_args.cone_expansion {
-                worker_cfg.cone_expansion = cone_expansion;
-            }
-            worker_cfg.reduction = worker_args.reduction;
-            configs.push((worker_name.clone(), worker_cfg));
-        }
-
+        let path = cfg.portfolio_config.as_deref().unwrap_or(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/portfolio/portfolio.toml"
+        )));
+        let source = fs::read_to_string(path)?;
+        let workers: PortfolioConfig = toml::from_str(&source)?;
+        let base_args = base_args(&cfg);
+        let configs = workers
+            .workers
+            .into_iter()
+            .enumerate()
+            .map(|(id, args)| {
+                let words = args.split_whitespace().map(str::to_owned);
+                let mut worker = Config::try_parse_from(base_args.iter().cloned().chain(words))?;
+                if worker.path != cfg.path
+                    || worker.spec_str != cfg.spec_str
+                    || worker.signed != cfg.signed
+                    || worker.extract != cfg.extract
+                {
+                    return Err(
+                        "portfolio workers cannot change path, spec, signed, or extract".into(),
+                    );
+                }
+                worker.portfolio = false;
+                worker.portfolio_config = None;
+                let name = format!("Worker{id}");
+                info!("{}: {}", name, args);
+                Ok((name, worker))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self { configs })
     }
 
@@ -74,49 +107,55 @@ impl Portfolio {
         }
 
         let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::with_capacity(total_workers);
 
         for (worker_name, cfg) in self.configs {
             let tx_clone = tx.clone();
             let circuit_clone = Arc::clone(&circuit);
+            let cancelled_clone = Arc::clone(&cancelled);
 
-            spawn(move || {
+            handles.push(spawn(move || {
                 let mut local_stats = ReductionStats::new();
-                let result = verify(&circuit_clone, &cfg, &mut local_stats, Some(cfg.size_limit));
+                let result = verify_with_cancel(
+                    &circuit_clone,
+                    &cfg,
+                    &mut local_stats,
+                    Some(cfg.size_limit),
+                    Some(&cancelled_clone),
+                );
                 let _ = tx_clone.send((result, local_stats, worker_name));
-            });
+            }));
         }
 
         drop(tx);
         let mut completed = 0;
 
-        while let Ok((result, local_stats, worker_name)) = rx.recv() {
+        let outcome = loop {
+            let Ok((result, local_stats, worker_name)) = rx.recv() else {
+                break Err("Portfolio aborted unexpectedly.".into());
+            };
             completed += 1;
 
             match result {
                 Ok(poly) => {
-                    return Ok((poly, local_stats, worker_name));
+                    break Ok((poly, local_stats, worker_name));
                 }
                 Err(e) => {
                     info!("{} failed: {:?}", worker_name, e);
                     if completed == total_workers {
-                        return Err("All portfolio workers failed.".into());
+                        break Err("All portfolio workers failed.".into());
                     }
                 }
             }
+        };
+
+        cancelled.store(true, Ordering::Relaxed);
+        for handle in handles {
+            let _ = handle.join();
         }
-
-        Err("Portfolio aborted unexpectedly.".into())
+        outcome
     }
-}
-
-fn load_profiles() -> Result<PortfolioProfiles> {
-    Ok(toml::from_str(PORTFOLIO_CONFIG)?)
-}
-
-fn parse_worker_args(args: &str) -> Result<WorkerArgs> {
-    let mut argv = vec!["portfolio-worker".to_string()];
-    argv.extend(args.split_whitespace().map(str::to_string));
-    Ok(WorkerArgs::try_parse_from(argv)?)
 }
 
 pub fn portfolio_main(
@@ -133,9 +172,6 @@ pub fn portfolio_main(
             *stats = new_stats;
             Ok(poly)
         }
-        Err(e) => {
-            error!("Portfolio failed: {:?}", e);
-            Err(e)
-        }
+        Err(e) => Err(e),
     }
 }

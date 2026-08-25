@@ -1,11 +1,12 @@
-[default]
-heuristic_r9 = "--cone-expansion low heuristic --abort-ratio 9"
-heuristic = "heuristic"
-heuristic_flip = "--flip heuristic"
-heuristic_flip_r10 = "--flip --cone-expansion none heuristic --abort-ratio 10"
-heuristic_flip_aggresive = "--flip --cone-expansion none heuristic --max-ratio 0.1 --abort-ratio 10"
-bfs = "bfs"
-dfs = "dfs"
-heuristic_delay_r10 = "--delay --cone-expansion none heuristic --abort-ratio 10"
-heuristic_delay_flip_r10 = "--delay --flip --cone-expansion none heuristic --abort-ratio 10"
-beam = "beam --expansion-width 2 --frontier-width 2 --rollout-steps 2"
+workers = [
+    "--cone-expansion low heuristic",
+    "heuristic",
+    "--flip heuristic",
+    "--flip --cone-expansion none heuristic",
+    "--flip --cone-expansion none heuristic --max-ratio 0.1",
+    "bfs",
+    "dfs",
+    "--cone-expansion none --delay heuristic",
+    "--cone-expansion none --delay --flip heuristic",
+    "beam --expansion-width 2 --frontier-width 2 --rollout-steps 2",
+]

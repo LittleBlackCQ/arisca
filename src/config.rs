@@ -3,27 +3,24 @@ use env_logger::{Builder, Env, Target};
 use std::fs::File;
 use std::path::PathBuf;
 
-#[derive(Args, Debug, Clone, Copy)]
-pub struct SearchConfig {
+#[derive(Args, Clone, Copy, Debug)]
+pub struct HeuristicConfig {
     #[arg(
         long,
         default_value_t = 0.01,
         help = "Maximum size ratio between the reduced polynomial size and the original size"
     )]
     pub max_ratio: f64,
-
-    #[arg(
-        long,
-        default_value_t = 5,
-        help = "Abort if the size ratio between the reduced polynomial size and the original size is larger than this value"
-    )]
-    pub abort_ratio: usize,
 }
 
-#[derive(Args, Debug, Clone, Copy)]
+#[derive(Args, Clone, Copy, Debug)]
 pub struct BeamConfig {
-    #[command(flatten)]
-    pub search: SearchConfig,
+    #[arg(
+        long,
+        default_value_t = 0.01,
+        help = "Maximum size ratio between the reduced polynomial size and the original size"
+    )]
+    pub max_ratio: f64,
 
     #[arg(
         long,
@@ -49,32 +46,27 @@ pub struct BeamConfig {
     #[arg(
         long,
         default_value_t = 2.0,
-        help = "Annealing strength (>1.0): the longer the search stays stuck, the greedier it gets. Higher converges faster but explores less"
+        help = "Annealing strength (>1.0): higher values make prolonged hard-state search greedier"
     )]
     pub anneal_base: f64,
 }
 
-#[derive(Args, Debug, Clone)]
-pub struct PortfolioConfig {
-    #[arg(
-        long,
-        default_value = "default",
-        help = "Portfolio profile name in src/portfolio/portfolio.toml"
-    )]
-    pub profile: String,
-}
-
-#[derive(Subcommand, Debug, Clone)]
+#[derive(Clone, Debug, Subcommand)]
 pub enum ReductionConfig {
     Dfs,
     Bfs,
     Random,
-    Heuristic(SearchConfig),
+    Heuristic(HeuristicConfig),
     Beam(BeamConfig),
-    Portfolio(PortfolioConfig),
 }
 
-#[derive(Clone, Debug, ValueEnum)]
+impl Default for ReductionConfig {
+    fn default() -> Self {
+        Self::Heuristic(HeuristicConfig { max_ratio: 0.01 })
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, ValueEnum)]
 pub enum ExtractMode {
     Adder,
     Xor,
@@ -101,8 +93,8 @@ impl ConeExpansion {
     }
 }
 
-#[derive(Parser, Debug, Clone)]
-#[command(version, about, long_about = None)]
+#[derive(Clone, Parser, Debug)]
+#[command(version, about, long_about = None, args_override_self = true)]
 pub struct Config {
     #[arg(value_name = "AIG_FILE")]
     pub path: PathBuf,
@@ -122,7 +114,7 @@ pub struct Config {
     #[arg(
         long,
         default_value_t = 1000000,
-        help = "Polynomial size limit for reduction"
+        help = "Polynomial size limit for beam search and portfolio workers"
     )]
     pub size_limit: usize,
 
@@ -136,6 +128,12 @@ pub struct Config {
     )]
     pub delay: bool,
 
+    #[arg(long, default_value_t = false, help = "Enable portfolio mode")]
+    pub portfolio: bool,
+
+    #[arg(long, value_name = "TOML_FILE", help = "Portfolio configuration")]
+    pub portfolio_config: Option<PathBuf>,
+
     #[arg(
         long,
         value_enum,
@@ -148,13 +146,7 @@ pub struct Config {
     pub extract: Vec<ExtractMode>,
 
     #[command(subcommand)]
-    pub reduction: ReductionConfig,
-}
-
-impl Config {
-    pub fn parse_args() -> Self {
-        Self::parse()
-    }
+    pub reduction: Option<ReductionConfig>,
 }
 
 pub fn init_logger(log_file: Option<&PathBuf>) {

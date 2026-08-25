@@ -55,13 +55,8 @@ impl<'a> ReductionEngine<'a> {
             return Ok(());
         }
         if let Some(out_path) = &self.ctx.cfg.meta_file {
-            ReductionMeta::new(
-                self.ctx.vars,
-                &self.state.global_seq,
-                self.state.init_poly_size,
-                &self.state.poly_ratios,
-            )
-            .write_json(out_path)?;
+            ReductionMeta::new(self.ctx.vars, &self.state.global_seq, &self.state.poly_sizes)
+                .write_json(out_path)?;
         }
         Ok(())
     }
@@ -111,7 +106,8 @@ impl<'a> ReductionEngine<'a> {
             Some(Substitution::Poly(p)) => Ok(Some(p.clone())),
             Some(Substitution::Cone(cone, is_conv, base_poly)) => {
                 self.apply_reduction(var, base_poly.clone(), guard)?;
-                let (new_poly, cone_seq, poly_ratios) = process_cone(
+                self.state.poly_sizes.push(self.state.poly.size());
+                let (new_poly, cone_seq, poly_sizes) = process_cone(
                     cone,
                     self.state.poly.clone(),
                     *is_conv,
@@ -121,7 +117,7 @@ impl<'a> ReductionEngine<'a> {
                 )?;
                 self.state.poly = new_poly;
                 self.state.global_seq.extend(cone_seq);
-                self.state.poly_ratios.extend(poly_ratios);
+                self.state.poly_sizes.extend(poly_sizes);
                 Ok(None)
             }
             None => Ok(None),
@@ -129,7 +125,10 @@ impl<'a> ReductionEngine<'a> {
     }
 
     pub fn reduce_var(&mut self, var: VarId, guard: Option<&SizeGuard>) -> Result<()> {
-        let before_size = self.state.poly.size();
+        let is_delayed_cone = matches!(
+            self.ctx.substitutions.get(&var),
+            Some(Substitution::Cone(..))
+        );
         self.state.var_domain.update(var);
 
         self.state.global_seq.push(var);
@@ -138,13 +137,9 @@ impl<'a> ReductionEngine<'a> {
             self.apply_reduction(var, gate_poly, guard)?;
         };
 
-        let after_size = self.state.poly.size();
-        let ratio = if before_size == 0 {
-            0.0
-        } else {
-            (after_size as f64 - before_size as f64) / before_size as f64
-        };
-        self.state.poly_ratios.push(ratio);
+        if !is_delayed_cone {
+            self.state.poly_sizes.push(self.state.poly.size());
+        }
 
         Ok(())
     }
@@ -157,6 +152,7 @@ impl<'a> ReductionEngine<'a> {
             "[>] Starting engine execution..."
         );
         loop {
+            self.ctx.check_cancelled()?;
             match policy.next_action(&mut self)? {
                 ReductionAction::Stop => {
                     debug!(

@@ -29,10 +29,12 @@ pub fn run(cfg: Config) -> Result<Polynomial> {
     }
 
     let mut stats = ReductionStats::new();
-    let result_poly = if matches!(&cfg.reduction, ReductionConfig::Portfolio(_)) {
+    let result_poly = if cfg.portfolio || cfg.portfolio_config.is_some() {
         portfolio_main(circuit, cfg, &mut stats)?
     } else {
-        verify(&circuit, &cfg, &mut stats, Some(cfg.size_limit))?
+        let size_limit = matches!(cfg.reduction.as_ref(), Some(ReductionConfig::Beam(_)))
+            .then_some(cfg.size_limit);
+        verify(&circuit, &cfg, &mut stats, size_limit)?
     };
     log::info!("{:?}", stats);
     Ok(result_poly)

@@ -6,14 +6,20 @@ fn test_truncated_multiplier() {
     let cfg = Config::parse_from([
         "arisca",
         "examples/multiplier_truncated.aig",
-        "--spec",
-        "[63]*[65]",
-        "heuristic",
+        "--spec", "[63]*[65]",
     ]);
-    assert!(
-        arisca::run(cfg).unwrap().is_zero(),
-        "63x65 truncated multiplier verification failed"
-    );
+    assert!(arisca::run(cfg).unwrap().is_zero(), "63x65 truncated multiplier verification failed");
+}
+
+#[test]
+fn test_portfolio_multiplier() {
+    let cfg = Config::parse_from([
+        "arisca",
+        "examples/multiplier_simple.aig",
+        "--spec", "[64]*[64]",
+        "--portfolio",
+    ]);
+    assert!(arisca::run(cfg).unwrap().is_zero(), "64x64 multiplier portfolio verification failed");
 }
 
 #[test]
@@ -21,14 +27,9 @@ fn test_adder() {
     let cfg = Config::parse_from([
         "arisca",
         "examples/adder.aig",
-        "--spec",
-        "[1]+[256]+[256]",
-        "heuristic",
+        "--spec", "[1]+[256]+[256]",
     ]);
-    assert!(
-        arisca::run(cfg).unwrap().is_zero(),
-        "256-bit adder verification failed"
-    );
+    assert!(arisca::run(cfg).unwrap().is_zero(), "256-bit adder verification failed");
 }
 
 #[test]
@@ -36,14 +37,9 @@ fn test_mac() {
     let cfg = Config::parse_from([
         "arisca",
         "examples/mac.aig",
-        "--spec",
-        "[63]*[65]+[128]",
-        "heuristic",
+        "--spec", "[63]*[65]+[128]",
     ]);
-    assert!(
-        arisca::run(cfg).unwrap().is_zero(),
-        "63x65 MAC verification failed"
-    );
+    assert!(arisca::run(cfg).unwrap().is_zero(), "63x65 MAC verification failed");
 }
 
 #[test]
@@ -69,14 +65,9 @@ fn test_dotproduct() {
     let cfg = Config::parse_from([
         "arisca",
         "examples/dotproduct.aig",
-        "--spec",
-        spec,
-        "heuristic",
+        "--spec", spec,
     ]);
-    assert!(
-        arisca::run(cfg).unwrap().is_zero(),
-        "dotproduct verification failed"
-    );
+    assert!(arisca::run(cfg).unwrap().is_zero(), "dotproduct verification failed");
 }
 
 #[test]
@@ -84,15 +75,10 @@ fn test_iccad22a_test17() {
     let cfg = Config::parse_from([
         "arisca",
         "examples/iccad22a_test17.aig",
-        "--spec",
-        "o[33:0]=-[31:0]+[32:31]-2",
+        "--spec", "o[33:0]=-[31:0]+[32:31]-2",
         "--delay",
-        "heuristic",
     ]);
-    assert!(
-        arisca::run(cfg).unwrap().is_zero(),
-        "iccad22A_test17 verification failed"
-    );
+    assert!(arisca::run(cfg).unwrap().is_zero(), "iccad22A_test17 verification failed");
 }
 
 #[test]
@@ -100,12 +86,24 @@ fn test_divider() {
     let cfg = Config::parse_from([
         "arisca",
         "examples/divider.aig",
-        "--spec",
-        "[5] = o[5]*[5] + o[5]",
-        "heuristic",
+        "--spec", "[5] = o[5]*[5] + o[5]",
+    ]);
+    assert!(arisca::run(cfg).unwrap().is_zero(), "5-bit divider verification failed");
+}
+
+#[test]
+fn test_beam_divider() {
+    let cfg = Config::parse_from([
+        "arisca",
+        "examples/divider.aig",
+        "--spec", "[5] = o[5]*[5] + o[5]",
+        "beam",
+        "--expansion-width", "2",
+        "--frontier-width", "2",
+        "--rollout-steps", "2",
     ]);
     assert!(
         arisca::run(cfg).unwrap().is_zero(),
-        "5-bit divider verification failed"
+        "5-bit divider beam verification failed"
     );
 }

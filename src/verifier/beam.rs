@@ -24,13 +24,18 @@ const HEAT_CAP: f64 = 20.0;
 enum SearchStep {
     Trivial(ReductionState),
     Terminal(ReductionState),
-    Hard(ReductionState, Vec<ReductionState>),
+    Hard(ReductionState, Vec<Expansion>),
     Aborted,
+}
+
+struct Expansion {
+    state: ReductionState,
+    ratio: f64,
 }
 
 struct FrontierNode {
     origin: ReductionState,
-    pool: Vec<ReductionState>,
+    pool: Vec<Expansion>,
     local_max: usize,
     heat: f64,
 }
@@ -38,7 +43,7 @@ struct FrontierNode {
 impl BeamSearch {
     pub fn new(config: BeamConfig) -> Self {
         Self {
-            max_ratio: config.search.max_ratio,
+            max_ratio: config.max_ratio,
             expansion_width: config.expansion_width,
             frontier_width: config.frontier_width,
             rollout_steps: config.rollout_steps,
@@ -82,6 +87,7 @@ impl BeamSearch {
         }
 
         loop {
+            ctx.check_cancelled()?;
             let mut outcomes: Vec<FrontierNode> = Vec::new();
 
             for (beam_idx, entry) in frontier.into_iter().enumerate() {
@@ -270,15 +276,18 @@ impl BeamSearch {
         let mut non_trivial = Vec::new();
 
         for (var, _) in occ_stats {
+            ctx.check_cancelled()?;
             let mut engine = ReductionEngine::new("BEAM", ctx, state.clone(), None, size_limit);
             if let Err(_) = engine.reduce_var(var, guard.as_ref()) {
                 continue;
             }
             *local_max = (*local_max).max(engine.state.poly.size());
 
-            let ratio = engine.state.poly_ratios.last().copied().unwrap_or_else(|| {
+            let ratio = if current_size == 0 {
+                0.0
+            } else {
                 (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64
-            });
+            };
             debug!(
                 "{:<12} {:<20} {:>14} | Ratio: {:.3}",
                 format!("[{}]", engine.name),
@@ -309,7 +318,10 @@ impl BeamSearch {
                 return Ok(SearchStep::Trivial(next_state));
             }
 
-            non_trivial.push(next_state);
+            non_trivial.push(Expansion {
+                state: next_state,
+                ratio,
+            });
         }
 
         if non_trivial.is_empty() {
@@ -321,7 +333,7 @@ impl BeamSearch {
 
     fn take_top_expansions(
         &self,
-        candidates: Vec<ReductionState>,
+        candidates: Vec<Expansion>,
         limit: usize,
         heat: f64,
     ) -> Vec<ReductionState> {
@@ -329,10 +341,9 @@ impl BeamSearch {
         let beta = self.anneal_base.powf(heat.min(HEAT_CAP));
         let mut scored: Vec<_> = candidates
             .into_iter()
-            .map(|state| {
-                let ratio = state.poly_ratios.last().copied().unwrap_or(0.0);
-                let score = -ratio * beta + sample_gumbel(&mut rng);
-                (score, state)
+            .map(|expansion| {
+                let score = -expansion.ratio * beta + sample_gumbel(&mut rng);
+                (score, expansion.state)
             })
             .collect();
 

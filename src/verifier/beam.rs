@@ -189,22 +189,24 @@ impl BeamSearch {
                 SearchStep::Terminal(state) => return Ok(SearchStep::Terminal(state)),
                 SearchStep::Hard(_, candidates) => {
                     let pool_len = candidates.len();
-                    let mut candidates = self.take_top_expansions(candidates, 1, *heat);
-                    if candidates.is_empty() {
+                    let Some(picked) = candidates
+                        .into_iter()
+                        .min_by(|lhs, rhs| lhs.ratio.total_cmp(&rhs.ratio))
+                    else {
                         return Err("Hard state has no expandable candidates".into());
-                    }
-                    let picked = candidates.remove(0);
+                    };
                     *heat += HEAT_PER_HARD;
                     debug!(
-                        "{:<12} {:<20} {:>14} | Candidates: {} -> Sample {} (heat:{:.2})",
+                        "{:<12} {:<20} {:>14} | Candidates: {} -> Greedy {} (ratio:{:.3}, heat:{:.2})",
                         "[BEAM]",
                         "[>] Rollout pick:",
                         format!("{}/{}", step + 1, self.rollout_steps),
                         pool_len,
-                        picked.global_seq.last().copied().unwrap_or(-1),
+                        picked.state.global_seq.last().copied().unwrap_or(-1),
+                        picked.ratio,
                         *heat,
                     );
-                    state = picked;
+                    state = picked.state;
                 }
                 SearchStep::Trivial(_) => {
                     unreachable!("compress_to_decision should not return Trivial")

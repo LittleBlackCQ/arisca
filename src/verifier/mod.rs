@@ -5,7 +5,6 @@ pub mod guard;
 pub mod meta;
 pub mod policy;
 pub mod spec;
-pub mod stats;
 pub mod topo;
 
 use beam::BeamSearch;
@@ -15,7 +14,6 @@ use guard::SizeGuard;
 use meta::ReductionMeta;
 use policy::{DefaultPolicy, LazyGreedyPolicy, RandomPolicy, ReductionAction, ReductionPolicy};
 use spec::ArithmeticSpec;
-pub use stats::ReductionStats;
 use topo::{Domain, TopoVar, VarDomain, VecVar};
 
 use crate::{
@@ -427,7 +425,7 @@ pub fn process_cone(
             global_seq: Vec::new(),
             poly_sizes: Vec::new(),
         };
-        let engine = ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, None, limit);
+        let engine = ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, limit);
         engine.run(policy)
     };
     let state = if is_conv {
@@ -526,19 +524,17 @@ pub fn process_cone(
 pub fn verify(
     circuit: &Circuit,
     cfg: &Config,
-    stats: &mut ReductionStats,
     size_limit: Option<usize>,
-) -> Result<Polynomial> {
-    verify_with_cancel(circuit, cfg, stats, size_limit, None)
+) -> Result<ReductionState> {
+    verify_with_cancel(circuit, cfg, size_limit, None)
 }
 
 pub(crate) fn verify_with_cancel(
     circuit: &Circuit,
     cfg: &Config,
-    stats: &mut ReductionStats,
     size_limit: Option<usize>,
     cancelled: Option<&AtomicBool>,
-) -> Result<Polynomial> {
+) -> Result<ReductionState> {
     let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
     let default_reduction = ReductionConfig::default();
     let reduction = cfg.reduction.as_ref().unwrap_or(&default_reduction);
@@ -630,7 +626,7 @@ pub(crate) fn verify_with_cancel(
 
     let state = match reduction {
         ReductionConfig::Beam(config) => {
-            BeamSearch::new(*config).run(&main_ctx, main_state, Some(stats), size_limit)?
+            BeamSearch::new(*config).run(&main_ctx, main_state, size_limit)?
         }
         _ => {
             let mut main_policy: Box<dyn ReductionPolicy> = match reduction {
@@ -641,13 +637,7 @@ pub(crate) fn verify_with_cancel(
                 }
                 ReductionConfig::Beam(_) => unreachable!(),
             };
-            let engine = ReductionEngine::new(
-                "MAIN",
-                &main_ctx,
-                main_state,
-                Some(stats),
-                size_limit,
-            );
+            let engine = ReductionEngine::new("MAIN", &main_ctx, main_state, size_limit);
             engine.run(&mut *main_policy)?
         }
     };
@@ -656,5 +646,5 @@ pub(crate) fn verify_with_cancel(
         ReductionMeta::new(&vars, &state.global_seq, &state.poly_sizes).write_json(out_path)?;
     }
 
-    Ok(state.poly)
+    Ok(state)
 }

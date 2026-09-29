@@ -1,168 +1,263 @@
 use super::*;
-use std::collections::HashMap;
+use std::time::Duration;
 
-pub type Lit = i32;
+type Lit = i32;
 
-/// Tseitin-generated CNF with net-to-variable mapping.
-#[derive(Clone, Debug)]
-pub struct SatContext {
-    clauses: Vec<Vec<Lit>>,
-    net_to_var: HashMap<NetId, Lit>,
-    next_var: usize,
+fn lit_of(lit: NetLit) -> Lit {
+    let var = Lit::try_from(lit.net() + 1).expect("too many circuit nets for SAT");
+    if lit.negative() {
+        -var
+    } else {
+        var
+    }
 }
 
-impl SatContext {
-    pub fn new() -> Self {
-        let mut net_to_var = HashMap::new();
-        net_to_var.insert(0, 1);
-        Self { clauses: vec![vec![-1]], net_to_var, next_var: 2 }
+#[derive(Debug)]
+pub enum SatResult {
+    Sat(SatModel),
+    Unsat(Vec<NetLit>),
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct SatModel {
+    values: Vec<Option<bool>>,
+}
+
+impl SatModel {
+    pub fn value(&self, net: NetId) -> Option<bool> {
+        self.values.get(net).copied().flatten()
     }
 
-    pub fn num_clauses(&self) -> usize { self.clauses.len() }
-
-    pub fn var_of(&self, net: NetId) -> Option<Lit> { self.net_to_var.get(&net).copied() }
-
-    pub fn to_solver(&self) -> cadical::Solver {
-        let mut solver: cadical::Solver = cadical::Solver::new();
-        for c in &self.clauses { solver.add_clause(c.iter().copied()); }
-        solver
+    pub fn satisfies(&self, assumptions: &[NetLit]) -> bool {
+        assumptions
+            .iter()
+            .all(|lit| self.value(lit.net()) == Some(!lit.negative()))
     }
+}
 
-    pub fn add_clause_from_lit(&mut self, lits: &[NetLit]) {
-        self.clauses.push(lits.iter().map(|&nl| self.lit_of(nl)).collect());
-    }
+/// A reusable solver for a fixed circuit, without constraints on its outputs.
+pub struct CircuitSat {
+    solver: cadical::Solver,
+    num_nets: usize,
+}
 
-    pub fn add_clause(&mut self, nets: &[NetId]) {
-        self.clauses.push(nets.iter().map(|&n| self.lit_of(NetLit::from_positive(n))).collect());
-    }
-
-    pub fn add_cones(&mut self, circuit: &Circuit, target_nets: &[NetId]) {
-        for &net in target_nets {
-            if self.net_to_var.contains_key(&net) { continue; }
-            let cone = circuit.get_dfs_cone(net, |n| self.net_to_var.contains_key(n));
-            for &n in cone.inputs.iter().chain(cone.nets.iter()) {
-                if !self.net_to_var.contains_key(&n) { self.alloc(n); }
-            }
-            for &nid in &cone.nodes {
-                for &o in circuit.nodes_at(nid).outputs() {
-                    if !self.net_to_var.contains_key(&o) { self.alloc(o); }
+impl CircuitSat {
+    pub fn new(circuit: &Circuit) -> Self {
+        let mut sat = Self {
+            solver: cadical::Solver::new(),
+            num_nets: circuit.nets().len(),
+        };
+        sat.solver.add_clause([-1]);
+        for node in circuit.nodes() {
+            let inputs: Vec<_> = node.inputs().iter().copied().map(lit_of).collect();
+            let outputs: Vec<_> = node
+                .outputs()
+                .iter()
+                .map(|&net| lit_of(NetLit::from_positive(net)))
+                .collect();
+            match node.gate() {
+                Gate::And => {
+                    let (a, b, y) = (inputs[0], inputs[1], outputs[0]);
+                    sat.and(a, b, y);
+                }
+                Gate::Or => {
+                    let (a, b, y) = (inputs[0], inputs[1], outputs[0]);
+                    sat.and(-a, -b, -y);
+                }
+                Gate::Xor => {
+                    let (a, b, y) = (inputs[0], inputs[1], outputs[0]);
+                    sat.xor(a, b, y);
+                }
+                Gate::Xor3 => {
+                    let (a, b, c) = (inputs[0], inputs[1], inputs[2]);
+                    let y = outputs[0];
+                    sat.xor3(a, b, c, y);
+                }
+                Gate::Maj => {
+                    let (a, b, c) = (inputs[0], inputs[1], inputs[2]);
+                    let y = outputs[0];
+                    sat.maj(a, b, c, y);
+                }
+                Gate::HalfAdder => {
+                    let (a, b) = (inputs[0], inputs[1]);
+                    let (carry, sum) = (outputs[0], outputs[1]);
+                    sat.and(a, b, carry);
+                    sat.xor(a, b, sum);
+                }
+                Gate::FullAdder => {
+                    let (a, b, carry_in) = (inputs[0], inputs[1], inputs[2]);
+                    let (carry_out, sum) = (outputs[0], outputs[1]);
+                    sat.maj(a, b, carry_in, carry_out);
+                    sat.xor3(a, b, carry_in, sum);
                 }
             }
-            for &nid in &cone.nodes { self.tseitin_node(circuit.nodes_at(nid)); }
         }
+        sat
     }
 
-    fn alloc(&mut self, net: NetId) {
-        self.net_to_var.insert(net, self.next_var as Lit);
-        self.next_var += 1;
+    fn and(&mut self, a: Lit, b: Lit, y: Lit) {
+        self.solver.add_clause([a, -y]);
+        self.solver.add_clause([b, -y]);
+        self.solver.add_clause([-a, -b, y]);
     }
 
-    fn lit_of(&self, nl: NetLit) -> Lit {
-        let v = self.net_to_var[&nl.net()] as Lit;
-        if nl.negative() { -v } else { v }
+    fn xor(&mut self, a: Lit, b: Lit, y: Lit) {
+        self.solver.add_clause([-a, -b, -y]);
+        self.solver.add_clause([a, b, -y]);
+        self.solver.add_clause([-a, b, y]);
+        self.solver.add_clause([a, -b, y]);
     }
 
-    fn tseitin_node(&mut self, node: &Node) {
-        let out = |i| self.net_to_var[&node.outputs()[i]];
-        let inp = |i| self.lit_of(node.inputs()[i]);
-
-        match node.gate() {
-            Gate::And => {
-                let (a, b, y) = (inp(0), inp(1), out(0));
-                self.clauses.extend_from_slice(&[vec![a, -y], vec![b, -y], vec![-a, -b, y]]);
-            }
-            Gate::Or => {
-                let (a, b, y) = (inp(0), inp(1), out(0));
-                self.clauses.extend_from_slice(&[vec![-a, y], vec![-b, y], vec![a, b, -y]]);
-            }
-            Gate::Xor => {
-                let (a, b, y) = (inp(0), inp(1), out(0));
-                self.clauses.extend_from_slice(&[vec![-a, -b, -y], vec![a, b, -y], vec![-a, b, y], vec![a, -b, y]]);
-            }
-            Gate::Xor3 => {
-                let (a, b, c, y) = (inp(0), inp(1), inp(2), out(0));
-                let t = { let v = self.next_var; self.next_var += 1; v as Lit };
-                self.clauses.extend_from_slice(&[vec![-a, b, t], vec![a, -b, t], vec![-a, -b, -t], vec![a, b, -t]]);
-                self.clauses.extend_from_slice(&[vec![-t, c, y], vec![t, -c, y], vec![-t, -c, -y], vec![t, c, -y]]);
-            }
-            Gate::Maj => {
-                let (a, b, c, y) = (inp(0), inp(1), inp(2), out(0));
-                self.clauses.extend_from_slice(&[vec![-a, -b, y], vec![-b, -c, y], vec![-a, -c, y], vec![a, b, -y], vec![b, c, -y], vec![a, c, -y]]);
-            }
-            Gate::HalfAdder => {
-                let (a, b, carry, sum) = (inp(0), inp(1), out(0), out(1));
-                self.clauses.extend_from_slice(&[vec![a, -carry], vec![b, -carry], vec![-a, -b, carry]]);
-                self.clauses.extend_from_slice(&[vec![-a, -b, -sum], vec![a, b, -sum], vec![-a, b, sum], vec![a, -b, sum]]);
-            }
-            Gate::FullAdder => {
-                let (a, b, ci, carry, sum) = (inp(0), inp(1), inp(2), out(0), out(1));
-                let t = { let v = self.next_var; self.next_var += 1; v as Lit };
-                self.clauses.extend_from_slice(&[vec![-a, -b, carry], vec![-b, -ci, carry], vec![-a, -ci, carry], vec![a, b, -carry], vec![b, ci, -carry], vec![a, ci, -carry]]);
-                self.clauses.extend_from_slice(&[vec![-a, b, t], vec![a, -b, t], vec![-a, -b, -t], vec![a, b, -t]]);
-                self.clauses.extend_from_slice(&[vec![-t, ci, sum], vec![t, -ci, sum], vec![-t, -ci, -sum], vec![t, ci, -sum]]);
-            }
-        }
+    fn xor3(&mut self, a: Lit, b: Lit, c: Lit, y: Lit) {
+        self.solver.add_clause([a, b, c, -y]);
+        self.solver.add_clause([a, b, -c, y]);
+        self.solver.add_clause([a, -b, c, y]);
+        self.solver.add_clause([a, -b, -c, -y]);
+        self.solver.add_clause([-a, b, c, y]);
+        self.solver.add_clause([-a, b, -c, -y]);
+        self.solver.add_clause([-a, -b, c, -y]);
+        self.solver.add_clause([-a, -b, -c, y]);
     }
-}
 
-impl Default for SatContext {
-    fn default() -> Self { Self::new() }
+    fn maj(&mut self, a: Lit, b: Lit, c: Lit, y: Lit) {
+        self.solver.add_clause([-a, -b, y]);
+        self.solver.add_clause([-b, -c, y]);
+        self.solver.add_clause([-a, -c, y]);
+        self.solver.add_clause([a, b, -y]);
+        self.solver.add_clause([b, c, -y]);
+        self.solver.add_clause([a, c, -y]);
+    }
+
+    pub fn check(
+        &mut self,
+        assumptions: &[NetLit],
+        timeout: Option<Duration>,
+    ) -> crate::Result<SatResult> {
+        let lits: Vec<Lit> = assumptions
+            .iter()
+            .map(|&lit| {
+                if lit.net() >= self.num_nets {
+                    Err(format!("SAT query references invalid net {}", lit.net()).into())
+                } else {
+                    Ok(lit_of(lit))
+                }
+            })
+            .collect::<crate::Result<_>>()?;
+        self.solver
+            .set_callbacks(timeout.map(|limit| cadical::Timeout::new(limit.as_secs_f32())));
+        Ok(match self.solver.solve_with(lits.iter().copied()) {
+            Some(true) => SatResult::Sat(SatModel {
+                values: (0..self.num_nets)
+                    .map(|net| self.solver.value(lit_of(NetLit::from_positive(net))))
+                    .collect(),
+            }),
+            Some(false) => SatResult::Unsat(
+                assumptions
+                    .iter()
+                    .zip(&lits)
+                    .filter(|(_, lit)| self.solver.failed(**lit))
+                    .map(|(&assumption, _)| assumption)
+                    .collect(),
+            ),
+            None => SatResult::Unknown,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn check_gate(gate: Gate) {
-        let mut c = Circuit::empty();
-        let ins: Vec<NetLit> = (0..gate.n_inputs()).map(|_| NetLit::from_positive(c.add_input())).collect();
-        let outs = c.add_gate(gate, ins);
-        for &o in &outs { c.set_output(o, false); }
-        let targets: Vec<NetId> = c.outputs().iter().map(|o| o.net()).collect();
-        let mut ctx = SatContext::new();
-        ctx.add_cones(&c, &targets);
-        for mask in 0..(1 << gate.n_inputs()) {
-            let mut s = ctx.to_solver();
-            for i in 0..gate.n_inputs() {
-                let v = ctx.var_of(c.inputs()[i]).unwrap();
-                s.add_clause(if (mask >> i) & 1 != 0 { vec![v] } else { vec![-v] }.iter().copied());
-            }
-            assert_eq!(s.solve(), Some(true), "{:?}: UNSAT mask={mask}", gate);
-            let expected = gate.logic(&(0..gate.n_inputs()).map(|i| (mask >> i) & 1 != 0).collect::<Vec<_>>());
-            for (j, &o) in targets.iter().enumerate() {
-                assert_eq!(s.value(ctx.var_of(o).unwrap()), Some(expected[j]));
+    fn gate_circuit(gate: Gate, polarity: usize) -> Circuit {
+        let mut circuit = Circuit::empty();
+        let inputs = (0..gate.n_inputs())
+            .map(|i| NetLit::new(circuit.add_input(), polarity & (1 << i) != 0))
+            .collect();
+        for net in circuit.add_gate(gate, inputs) {
+            circuit.set_output(net, false);
+        }
+        circuit
+    }
+
+    fn model(sat: &mut CircuitSat, query: &[NetLit]) -> SatModel {
+        match sat.check(query, None).unwrap() {
+            SatResult::Sat(model) => model,
+            result => panic!("expected SAT, got {result:?}"),
+        }
+    }
+
+    fn core(sat: &mut CircuitSat, query: &[NetLit]) -> Vec<NetLit> {
+        match sat.check(query, None).unwrap() {
+            SatResult::Unsat(core) => core,
+            result => panic!("expected UNSAT, got {result:?}"),
+        }
+    }
+
+    #[test]
+    fn gate_truth_tables() {
+        for gate in [
+            Gate::And,
+            Gate::Or,
+            Gate::Xor,
+            Gate::Xor3,
+            Gate::Maj,
+            Gate::HalfAdder,
+            Gate::FullAdder,
+        ] {
+            for polarity in 0..(1 << gate.n_inputs()) {
+                let circuit = gate_circuit(gate, polarity);
+                let mut sat = CircuitSat::new(&circuit);
+                for mask in 0..(1 << gate.n_inputs()) {
+                    let mut query: Vec<_> = circuit
+                        .inputs()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &net)| NetLit::new(net, mask & (1 << i) == 0))
+                        .collect();
+                    let inputs: Vec<_> = (0..gate.n_inputs())
+                        .map(|i| (mask ^ polarity) & (1 << i) != 0)
+                        .collect();
+                    let result = model(&mut sat, &query);
+                    for (output, expected) in circuit.outputs().iter().zip(gate.logic(&inputs)) {
+                        assert_eq!(
+                            result.value(output.net()),
+                            Some(expected),
+                            "{gate:?}: polarity={polarity}, inputs={mask}"
+                        );
+                        query.push(NetLit::new(output.net(), expected));
+                        core(&mut sat, &query);
+                        query.pop();
+                    }
+                }
             }
         }
     }
 
-    #[test] fn test_and() { check_gate(Gate::And); }
-    #[test] fn test_or() { check_gate(Gate::Or); }
-    #[test] fn test_xor() { check_gate(Gate::Xor); }
-    #[test] fn test_xor3() { check_gate(Gate::Xor3); }
-    #[test] fn test_maj() { check_gate(Gate::Maj); }
-    #[test] fn test_ha() { check_gate(Gate::HalfAdder); }
-    #[test] fn test_fa() { check_gate(Gate::FullAdder); }
-
     #[test]
-    fn test_net0() {
-        let mut c = Circuit::empty();
-        let a = c.add_input();
-        let out = c.add_gate(Gate::And, vec![NetLit::from_positive(0), NetLit::from_positive(a)]);
-        let mut ctx = SatContext::new();
-        ctx.add_cones(&c, &[out[0]]);
-        ctx.add_clause(&[out[0]]);
-        assert_eq!(ctx.to_solver().solve(), Some(false));
+    fn core_preserves_assumptions() {
+        let circuit = gate_circuit(Gate::And, 0);
+        let query = [
+            circuit.outputs()[0],
+            NetLit::from_negative(circuit.inputs()[0]),
+        ];
+        let result = core(&mut CircuitSat::new(&circuit), &query);
+        assert_eq!(result.len(), 2);
+        for lit in &result {
+            assert!(query
+                .iter()
+                .any(|q| q.net() == lit.net() && q.negative() == lit.negative()));
+        }
+        core(&mut CircuitSat::new(&circuit), &result);
     }
 
     #[test]
-    fn test_unsat() {
-        let mut c = Circuit::empty();
-        let a = c.add_input(); let b = c.add_input();
-        let ha = c.add_gate(Gate::HalfAdder, vec![NetLit::from_positive(a), NetLit::from_positive(b)]);
-        let out = c.add_gate(Gate::And, vec![NetLit::from_positive(ha[0]), NetLit::from_positive(ha[1])]);
-        let mut ctx = SatContext::new();
-        ctx.add_cones(&c, &[out[0]]);
-        ctx.add_clause(&[out[0]]);
-        assert_eq!(ctx.to_solver().solve(), Some(false));
+    fn assumptions_do_not_persist() {
+        let circuit = gate_circuit(Gate::And, 0);
+        let mut sat = CircuitSat::new(&circuit);
+        let y = circuit.outputs()[0];
+        model(&mut sat, &[y]);
+        core(&mut sat, &[y, NetLit::from_negative(circuit.inputs()[0])]);
+        model(&mut sat, &[NetLit::from_negative(y.net())]);
     }
 }

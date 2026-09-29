@@ -8,7 +8,7 @@ pub mod sat;
 pub mod sim;
 
 pub use basics::{Cone, Net, NetId, NetLit, Node, NodeId};
-pub use sat::SatContext;
+pub use sat::{CircuitSat, SatModel, SatResult};
 pub use extractor::{AdderExtractor, GenericExtractor, MajExtractor, Xor3Extractor, XorExtractor};
 pub use gate::Gate;
 

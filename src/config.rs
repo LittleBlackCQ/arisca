@@ -9,6 +9,7 @@ pub enum ReductionMode {
     BFS,
     Random,
     Heuristic,
+    Sat,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, ValueEnum)]

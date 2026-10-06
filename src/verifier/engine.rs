@@ -1,3 +1,4 @@
+use super::sat::SatReducer;
 use super::{
     ReductionAction, ReductionContext, ReductionMeta, ReductionPolicy, ReductionState, SizeGuard,
     Substitution, VarDomain, process_cone,
@@ -12,20 +13,23 @@ pub struct ReductionEngine<'a> {
     pub ctx: &'a ReductionContext<'a>,
     pub state: ReductionState,
     pub size_limit: Option<usize>,
+    sat: Option<&'a mut SatReducer>,
 }
 
 impl<'a> ReductionEngine<'a> {
-    pub fn new(
+    pub(super) fn new(
         name: impl Into<String>,
         ctx: &'a ReductionContext,
         state: ReductionState,
         size_limit: Option<usize>,
+        sat: Option<&'a mut SatReducer>,
     ) -> Self {
         Self {
             name: name.into(),
             ctx,
             state,
             size_limit,
+            sat,
         }
     }
 
@@ -71,18 +75,22 @@ impl<'a> ReductionEngine<'a> {
             gate_poly
         };
 
-        self.state.poly.substitute_by_poly_with(
-            &var,
-            &gate_poly,
-            |result, term, coeff| {
-                result.insert(term, coeff);
-                if let Some(guard) = guard {
-                    guard.check(result.size())
-                } else {
-                    Ok(())
-                }
-            },
-        )?;
+        if let Some(sat) = self.sat.as_deref().filter(|s| s.has_rules()) {
+            sat.substitute(&mut self.state.poly, &var, &gate_poly, guard, self.ctx)?;
+        } else {
+            self.state.poly.substitute_by_poly_with(
+                &var,
+                &gate_poly,
+                |result, term, coeff| {
+                    result.insert(term, coeff);
+                    if let Some(guard) = guard {
+                        guard.check(result.size())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )?;
+        }
 
         self.normalize();
 
@@ -108,6 +116,7 @@ impl<'a> ReductionEngine<'a> {
                     self.ctx,
                     self.size_limit,
                     self.state.flip_manager.as_mut(),
+                    self.sat.as_deref_mut(),
                 )?;
                 self.state.poly = new_poly;
                 self.state.global_seq.extend(cone_seq);
@@ -137,6 +146,15 @@ impl<'a> ReductionEngine<'a> {
         debug_step!(self.name; event; "Starting engine execution...");
         loop {
             self.ctx.check_cancelled()?;
+            if let Some(sat) = &mut self.sat {
+                sat.prune(&mut self.state.poly, self.ctx, &self.name)?;
+            }
+            if let Some(size_limit) = self.size_limit {
+                if self.state.poly.size() > size_limit {
+                    self.write_partial_meta()?;
+                    return Err(format!("Size limit exceeded: {:?}", self.state.poly.size()).into());
+                }
+            }
             match policy.next_action(&mut self)? {
                 ReductionAction::Stop => {
                     debug_step!(self.name; event; "Engine execution stopped.");
@@ -159,13 +177,6 @@ impl<'a> ReductionEngine<'a> {
                 self.name; progress; "Progress", format!("{}/{}", curr, self.state.var_domain.len());
                 "Current size: {}", self.state.poly.size()
             );
-
-            if let Some(size_limit) = self.size_limit {
-                if self.state.poly.size() > size_limit {
-                    self.write_partial_meta()?;
-                    return Err(format!("Size limit exceeded: {:?}", self.state.poly.size()).into());
-                }
-            }
         }
         Ok(self.state)
     }

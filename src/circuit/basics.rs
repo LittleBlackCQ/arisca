@@ -3,7 +3,7 @@ use super::gate::Gate;
 pub type NodeId = usize;
 pub type NetId = usize;
 
-#[derive(Clone, Copy, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NetLit {
     net: NetId,
     negative: bool,

@@ -5,12 +5,14 @@ pub mod meta;
 pub mod policy;
 pub mod spec;
 pub mod topo;
+mod sat;
 
 use engine::ReductionEngine;
 use flip::FlipManager;
 use guard::SizeGuard;
 use meta::ReductionMeta;
 use policy::{DefaultPolicy, LazyGreedyPolicy, RandomPolicy, ReductionAction, ReductionPolicy};
+use sat::SatReducer;
 use spec::ArithmeticSpec;
 use topo::{Domain, TopoVar, VarDomain, VecVar};
 
@@ -366,18 +368,19 @@ fn build_cone_adj(cone: &Cone, ctx: &ReductionContext) -> HashMap<VarId, Vec<Var
         .collect()
 }
 
-pub fn process_cone(
+fn process_cone(
     cone: &Cone,
     poly: Polynomial,
     is_conv: bool,
     ctx: &ReductionContext,
     size_limit: Option<usize>,
     external_flip: Option<&mut FlipManager>,
+    mut sat: Option<&mut SatReducer>,
 ) -> Result<(Polynomial, Vec<VarId>, Vec<usize>)> {
-    let run_sub = |p: Polynomial,
-                   dom: Domain,
-                   limit: Option<usize>,
-                   policy: &mut dyn ReductionPolicy|
+    let mut run_sub = |p: Polynomial,
+                       dom: Domain,
+                       limit: Option<usize>,
+                       policy: &mut dyn ReductionPolicy|
      -> Result<ReductionState> {
         let state = ReductionState {
             poly: p,
@@ -386,7 +389,13 @@ pub fn process_cone(
             global_seq: Vec::new(),
             poly_sizes: Vec::new(),
         };
-        let engine = ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, limit);
+        let engine = ReductionEngine::new(
+            format!("CONE_{}", cone.root),
+            ctx,
+            state,
+            limit,
+            sat.as_deref_mut(),
+        );
         engine.run(policy)
     };
     let state = if is_conv {
@@ -456,6 +465,7 @@ pub(crate) fn verify_with_cancel(
     size_limit: Option<usize>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<ReductionState> {
+    let sat_mode = matches!(cfg.mode, ReductionMode::Sat);
     let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
 
     let vars = init_vars(circuit);
@@ -484,7 +494,7 @@ pub(crate) fn verify_with_cancel(
     ) {
         let root_var = vars[cone.root];
         final_adj.insert(root_var, cone.inputs.iter().map(|i| vars[*i]).collect());
-        if cfg.delay {
+        if sat_mode || cfg.delay {
             if let Some(Substitution::Poly(base_p)) = main_ctx.substitutions.get(&root_var) {
                 let base_p = base_p.clone();
                 main_ctx
@@ -499,6 +509,7 @@ pub(crate) fn verify_with_cancel(
                     is_conv,
                     &main_ctx,
                     size_limit,
+                    None,
                     None,
                 )?;
                 main_ctx
@@ -531,11 +542,11 @@ pub(crate) fn verify_with_cancel(
         var_domain: match cfg.mode {
             ReductionMode::BFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
             ReductionMode::DFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).dfs())),
-            ReductionMode::Random | ReductionMode::Heuristic => {
+            ReductionMode::Random | ReductionMode::Heuristic | ReductionMode::Sat => {
                 Domain::Topo(TopoVar::new(final_adj))
             }
         },
-        flip_manager: if cfg.flip {
+        flip_manager: if cfg.flip && !sat_mode {
             Some(FlipManager::new())
         } else {
             None
@@ -546,13 +557,15 @@ pub(crate) fn verify_with_cancel(
     let mut main_policy: Box<dyn ReductionPolicy> = match cfg.mode {
         ReductionMode::BFS | ReductionMode::DFS => Box::new(DefaultPolicy {}),
         ReductionMode::Random => Box::new(RandomPolicy {}),
-        ReductionMode::Heuristic => Box::new(LazyGreedyPolicy::new(cfg.max_ratio)),
+        ReductionMode::Heuristic | ReductionMode::Sat => Box::new(LazyGreedyPolicy::new(cfg.max_ratio)),
     };
+    let mut sat = sat_mode.then(|| SatReducer::new(&main_ctx));
     let engine = ReductionEngine::new(
         "MAIN",
         &main_ctx,
         main_state,
         size_limit,
+        sat.as_mut(),
     );
     let state = engine.run(&mut *main_policy)?;
 

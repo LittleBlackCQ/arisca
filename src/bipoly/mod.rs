@@ -149,17 +149,34 @@ impl Polynomial {
         res
     }
 
-    pub fn substitute_by_poly(&mut self, v: &VarId, poly: &Polynomial) {
-        let mut new_poly = Polynomial::new();
-        self.terms.retain(|term, coeff| {
-            if let Some(new_term) = term.remove_var(v) {
-                new_poly += Polynomial::from_term(new_term, coeff.clone()) * poly;
-                false
-            } else {
-                true
-            }
-        });
-        *self += new_poly;
+    pub fn substitute_by_poly_with<E>(
+        &mut self,
+        var: &VarId,
+        replacement: &Polynomial,
+        mut insert: impl FnMut(&mut Polynomial, Term, Integer) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.rewrite_terms(
+            |term| term.contains(var),
+            |result, term, coeff| {
+                let base = term.remove_var(var).unwrap();
+                for (factor, scale) in &replacement.terms {
+                    insert(result, base.mul(factor), Integer::from(&coeff * scale))?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub fn rewrite_terms<E>(
+        &mut self,
+        mut select: impl FnMut(&Term) -> bool,
+        mut rewrite: impl FnMut(&mut Polynomial, Term, Integer) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let selected: Vec<_> = self.terms.extract_if(.., |term, _| select(term)).collect();
+        for (term, coeff) in selected {
+            rewrite(self, term, coeff)?;
+        }
+        Ok(())
     }
 
     pub fn neg_var(&mut self, v: &VarId) {

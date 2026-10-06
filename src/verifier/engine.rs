@@ -71,13 +71,18 @@ impl<'a> ReductionEngine<'a> {
             gate_poly
         };
 
-        if let Some(guard) = guard {
-            self.state
-                .poly
-                .substitute_by_poly_checked(&var, &gate_poly, guard)?;
-        } else {
-            self.state.poly.substitute_by_poly(&var, &gate_poly);
-        }
+        self.state.poly.substitute_by_poly_with(
+            &var,
+            &gate_poly,
+            |result, term, coeff| {
+                result.insert(term, coeff);
+                if let Some(guard) = guard {
+                    guard.check(result.size())
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
 
         self.normalize();
 

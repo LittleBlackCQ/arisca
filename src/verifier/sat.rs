@@ -1,14 +1,17 @@
-use super::{ReductionContext, SizeGuard};
+use super::{
+    ReductionContext, ReductionState, SizeGuard,
+    reducer::{self, BasicReducer, PolynomialReducer},
+};
 use crate::{
     Result,
     bipoly::{Polynomial, Term, VarId},
     circuit::{CircuitSat, NetId, NetLit, SatModel, SatResult},
 };
-use log::debug;
 use rug::Integer;
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    convert::Infallible,
     time::{Duration, Instant},
 };
 
@@ -37,7 +40,6 @@ pub(super) struct SatReducer {
     cores: Vec<Vec<NetLit>>,
     unknown: HashSet<Vec<NetLit>>,
     rules: Rules,
-    scans: usize,
     next_size: usize,
 }
 
@@ -55,25 +57,8 @@ impl SatReducer {
             cores: Vec::new(),
             unknown: HashSet::new(),
             rules: Rules::default(),
-            scans: 0,
             next_size: MIN_TERMS,
         }
-    }
-
-    pub fn has_rules(&self) -> bool {
-        !self.rules.is_empty()
-    }
-
-    pub fn substitute(
-        &self,
-        poly: &mut Polynomial,
-        var: &VarId,
-        replacement: &Polynomial,
-        guard: Option<&SizeGuard>,
-        ctx: &ReductionContext,
-    ) -> Result<()> {
-        self.rules
-            .substitute(poly, var, replacement, guard, || ctx.check_cancelled())
     }
 
     fn check(
@@ -203,44 +188,6 @@ impl SatReducer {
         }
     }
 
-    pub fn prune(
-        &mut self,
-        poly: &mut Polynomial,
-        ctx: &ReductionContext,
-        engine: &str,
-    ) -> Result<()> {
-        if poly.size() <= self.next_size {
-            return Ok(());
-        }
-        self.scans += 1;
-        let start = Instant::now();
-        let before = poly.size();
-        debug!(
-            "{:<12} {:<20} {:>14} | Poly size: {}",
-            format!("[{engine}]"),
-            "[>] SAT scan:",
-            self.scans,
-            before
-        );
-        self.apply_rules(poly, ctx);
-        if poly.size() > MIN_TERMS {
-            self.learn(poly, ctx)?;
-        }
-        self.next_size = poly.size().saturating_mul(2).max(MIN_TERMS);
-        debug!(
-            "{:<12} {:<20} {:>14} | Poly size: {} -> {}, time: {:.3}s, models: {}, cores: {}",
-            format!("[{engine}]"),
-            "[*] SAT result:",
-            self.scans,
-            before,
-            poly.size(),
-            start.elapsed().as_secs_f64(),
-            self.models.len,
-            self.cores.len()
-        );
-        Ok(())
-    }
-
     fn learn(&mut self, poly: &mut Polynomial, ctx: &ReductionContext) -> Result<()> {
         let mut counts = HashMap::<VarId, usize>::new();
         for term in poly.terms.keys() {
@@ -296,6 +243,52 @@ impl SatReducer {
         }
         self.apply_rules(poly, ctx);
         Ok(())
+    }
+}
+
+impl PolynomialReducer for SatReducer {
+    fn simplify(
+        &mut self,
+        poly: &mut Polynomial,
+        ctx: &ReductionContext,
+        scope: &str,
+    ) -> Result<()> {
+        if poly.size() <= self.next_size {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let before = poly.size();
+        self.apply_rules(poly, ctx);
+        if poly.size() > MIN_TERMS {
+            self.learn(poly, ctx)?;
+        }
+        self.next_size = poly.size().saturating_mul(2).max(MIN_TERMS);
+        debug_step!(
+            scope; progress; "SAT cores", self.cores.len();
+            "Poly size: {} -> {}, Time: {:.3}s",
+            before,
+            poly.size(),
+            start.elapsed().as_secs_f64()
+        );
+        Ok(())
+    }
+
+    fn substitute(
+        &self,
+        state: &mut ReductionState,
+        var: VarId,
+        replacement: &Polynomial,
+        guard: Option<&SizeGuard>,
+        ctx: &ReductionContext,
+    ) -> Result<()> {
+        if self.rules.is_empty() {
+            return BasicReducer.substitute(state, var, replacement, guard, ctx);
+        }
+        reducer::substitute(state, var, replacement, guard, ctx, |poly, term, coeff| {
+            if let Some(term) = self.rules.normalize(term) {
+                poly.insert(term, coeff);
+            }
+        })
     }
 }
 
@@ -511,52 +504,19 @@ impl Rules {
         Some(term)
     }
 
-    fn substitute(
-        &self,
-        poly: &mut Polynomial,
-        var: &VarId,
-        replacement: &Polynomial,
-        guard: Option<&SizeGuard>,
-        check_cancelled: impl Fn() -> Result<()>,
-    ) -> Result<()> {
-        let mut generated = Polynomial::new();
-        let mut visited = 0usize;
-        for (term, coefficient) in poly.terms.extract_if(.., |term, _| term.contains(var)) {
-            let base = term.remove_var(var).unwrap();
-            for (factor, scale) in &replacement.terms {
-                if let Some(normal) = self.normalize(base.mul(factor)) {
-                    generated.insert(normal, rug::Integer::from(&coefficient * scale));
-                }
-                visited += 1;
-                if visited % 4096 == 0 {
-                    check_cancelled()?;
-                    if let Some(guard) = guard {
-                        guard.check(generated.size())?;
-                    }
-                }
-            }
-        }
-        if let Some(guard) = guard {
-            for (term, coefficient) in generated.terms {
-                poly.insert(term, coefficient);
-                guard.check(poly.size())?;
-            }
-        } else {
-            poly.add_assign(generated);
-        }
-        Ok(())
-    }
-
     fn apply(&self, poly: &mut Polynomial) {
-        let mut changed = Polynomial::new();
-        for (term, coefficient) in poly.terms.extract_if(.., |term, _| {
-            self.matching_rule(term, Self::signature(term.vars()))
-                .is_some()
-        }) {
-            if let Some(term) = self.normalize(term) {
-                changed.insert(term, coefficient);
-            }
-        }
-        poly.add_assign(changed);
+        poly.rewrite_terms::<Infallible>(
+            |term| {
+                self.matching_rule(term, Self::signature(term.vars()))
+                    .is_some()
+            },
+            |result, term, coefficient| {
+                if let Some(term) = self.normalize(term) {
+                    result.insert(term, coefficient);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
     }
 }

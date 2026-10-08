@@ -3,6 +3,7 @@ pub mod flip;
 pub mod guard;
 pub mod meta;
 pub mod policy;
+mod reducer;
 pub mod spec;
 pub mod topo;
 mod sat;
@@ -12,6 +13,7 @@ use flip::FlipManager;
 use guard::SizeGuard;
 use meta::ReductionMeta;
 use policy::{DefaultPolicy, LazyGreedyPolicy, RandomPolicy, ReductionAction, ReductionPolicy};
+use reducer::{BasicReducer, PolynomialReducer};
 use sat::SatReducer;
 use spec::ArithmeticSpec;
 use topo::{Domain, TopoVar, VarDomain, VecVar};
@@ -375,7 +377,7 @@ fn process_cone(
     ctx: &ReductionContext,
     size_limit: Option<usize>,
     external_flip: Option<&mut FlipManager>,
-    mut sat: Option<&mut SatReducer>,
+    reducer: &mut dyn PolynomialReducer,
 ) -> Result<(Polynomial, Vec<VarId>, Vec<usize>)> {
     let mut run_sub = |p: Polynomial,
                        dom: Domain,
@@ -394,7 +396,7 @@ fn process_cone(
             ctx,
             state,
             limit,
-            sat.as_deref_mut(),
+            reducer,
         );
         engine.run(policy)
     };
@@ -510,7 +512,7 @@ pub(crate) fn verify_with_cancel(
                     &main_ctx,
                     size_limit,
                     None,
-                    None,
+                    &mut BasicReducer,
                 )?;
                 main_ctx
                     .substitutions
@@ -559,13 +561,17 @@ pub(crate) fn verify_with_cancel(
         ReductionMode::Random => Box::new(RandomPolicy {}),
         ReductionMode::Heuristic | ReductionMode::Sat => Box::new(LazyGreedyPolicy::new(cfg.max_ratio)),
     };
-    let mut sat = sat_mode.then(|| SatReducer::new(&main_ctx));
+    let mut reducer: Box<dyn PolynomialReducer> = if sat_mode {
+        Box::new(SatReducer::new(&main_ctx))
+    } else {
+        Box::new(BasicReducer)
+    };
     let engine = ReductionEngine::new(
         "MAIN",
         &main_ctx,
         main_state,
         size_limit,
-        sat.as_mut(),
+        &mut *reducer,
     );
     let state = engine.run(&mut *main_policy)?;
 

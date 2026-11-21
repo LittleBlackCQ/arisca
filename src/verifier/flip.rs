@@ -1,16 +1,18 @@
 use crate::bipoly::{Polynomial, VarId};
 use std::collections::HashSet;
 
-
 #[derive(Clone)]
 pub struct FlipManager {
     pub flipped_vars: HashSet<VarId>,
+    fixed_vars: HashSet<VarId>,
 }
 
 impl FlipManager {
-    pub fn new() -> Self {
+    pub fn new(mut fixed_vars: HashSet<VarId>) -> Self {
+        fixed_vars.insert(0);
         FlipManager {
             flipped_vars: HashSet::new(),
+            fixed_vars,
         }
     }
 
@@ -20,7 +22,7 @@ impl FlipManager {
 
     pub fn greedy_flip(&mut self, poly: &mut Polynomial, vars: &[VarId]) {
         for v in vars {
-            if !self.flipped_vars.contains(v) && *v > 0 {
+            if !self.fixed_vars.contains(v) && !self.flipped_vars.contains(v) {
                 let origin_poly = poly.clone();
                 poly.neg_var(v);
 

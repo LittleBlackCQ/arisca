@@ -1,4 +1,4 @@
-pub type VarId = i32;
+pub type VarId = usize;
 
 #[derive(Clone)]
 pub struct Term {

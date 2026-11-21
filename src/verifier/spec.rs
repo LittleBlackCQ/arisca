@@ -42,12 +42,12 @@ impl ArithmeticSpec {
         }
     }
 
-    fn build_output_poly(outputs: &[NetLit], vars: &[VarId], is_signed: bool) -> Polynomial {
-        Self::output_bits_to_poly_signed(outputs, vars, is_signed)
+    fn build_output_poly(outputs: &[NetLit], is_signed: bool) -> Polynomial {
+        Self::output_bits_to_poly_signed(outputs, is_signed)
     }
 
-    fn output_bit_to_poly(output: &NetLit, vars: &[VarId]) -> Polynomial {
-        let var = Polynomial::from_var(vars[output.net()], Integer::from(1));
+    fn output_bit_to_poly(output: &NetLit) -> Polynomial {
+        let var = Polynomial::from_var(output.net(), Integer::from(1));
         if output.negative() {
             Polynomial::from_constant(Integer::from(1)) - var
         } else {
@@ -55,18 +55,14 @@ impl ArithmeticSpec {
         }
     }
 
-    fn output_bits_to_poly_signed(
-        outputs: &[NetLit],
-        vars: &[VarId],
-        is_signed: bool,
-    ) -> Polynomial {
+    fn output_bits_to_poly_signed(outputs: &[NetLit], is_signed: bool) -> Polynomial {
         if let Some((msb, rest)) = outputs.split_last() {
-            let msb = Self::output_bit_to_poly(msb, vars);
+            let msb = Self::output_bit_to_poly(msb);
             let init = if is_signed { -msb } else { msb };
 
             rest.iter().rev().fold(init, |acc, output| {
                 acc * Polynomial::from_constant(Integer::from(2))
-                    + Self::output_bit_to_poly(output, vars)
+                    + Self::output_bit_to_poly(output)
             })
         } else {
             Polynomial::new()
@@ -305,7 +301,6 @@ impl ArithmeticSpec {
         inputs: &[NetId],
         outputs: &[NetLit],
         node: &SpecExpr,
-        vars: &[VarId],
     ) -> Polynomial {
         match node {
             SpecExpr::Const(v) => Polynomial::from_constant(v.clone()),
@@ -317,32 +312,22 @@ impl ArithmeticSpec {
                 if *is_output {
                     Self::output_bits_to_poly_signed(
                         &outputs[*offset..*offset + *width],
-                        vars,
                         self.is_signed,
                     )
                 } else {
-                    let slice: Vec<VarId> = inputs[*offset..offset + width]
-                        .iter()
-                        .map(|&net| vars[net])
-                        .collect();
-                    Self::bits_to_poly_signed(&slice, self.is_signed)
+                    Self::bits_to_poly_signed(&inputs[*offset..offset + width], self.is_signed)
                 }
             }
             SpecExpr::Add(l, r) => {
-                self.eval_ast(inputs, outputs, l, vars)
-                    + self.eval_ast(inputs, outputs, r, vars)
+                self.eval_ast(inputs, outputs, l) + self.eval_ast(inputs, outputs, r)
             }
             SpecExpr::Sub(l, r) => {
-                self.eval_ast(inputs, outputs, l, vars)
-                    - self.eval_ast(inputs, outputs, r, vars)
+                self.eval_ast(inputs, outputs, l) - self.eval_ast(inputs, outputs, r)
             }
             SpecExpr::Mul(l, r) => {
-                self.eval_ast(inputs, outputs, l, vars)
-                    * self.eval_ast(inputs, outputs, r, vars)
+                self.eval_ast(inputs, outputs, l) * self.eval_ast(inputs, outputs, r)
             }
-            SpecExpr::Neg(e) => {
-                -self.eval_ast(inputs, outputs, e, vars)
-            }
+            SpecExpr::Neg(e) => -self.eval_ast(inputs, outputs, e),
         }
     }
 
@@ -452,12 +437,7 @@ impl ArithmeticSpec {
         }
     }
 
-    pub fn build_golden(
-        &self,
-        inputs: &[NetId],
-        outputs: &[NetLit],
-        vars: &[VarId],
-    ) -> Polynomial {
+    pub fn build_golden(&self, inputs: &[NetId], outputs: &[NetLit]) -> Polynomial {
         let minu_poly = match &self.minuend {
             Some(minu) => {
                 if self.total_output_width > 0
@@ -469,9 +449,9 @@ impl ArithmeticSpec {
                         outputs.len()
                     );
                 }
-                self.eval_ast(inputs, outputs, minu, vars)
+                self.eval_ast(inputs, outputs, minu)
             }
-            None => Self::build_output_poly(outputs, vars, self.is_signed),
+            None => Self::build_output_poly(outputs, self.is_signed),
         };
 
         let sub_poly = match &self.subtrahend {
@@ -485,7 +465,7 @@ impl ArithmeticSpec {
                         inputs.len()
                     );
                 }
-                self.eval_ast(inputs, outputs, sub, vars)
+                self.eval_ast(inputs, outputs, sub)
             }
             None => {
                 if self.minuend.is_none() {
@@ -494,11 +474,8 @@ impl ArithmeticSpec {
                     let a_nets = &inputs[..half];
                     let b_nets = &inputs[half..];
 
-                    let a_vars: Vec<VarId> = a_nets.iter().map(|&n| vars[n]).collect();
-                    let b_vars: Vec<VarId> = b_nets.iter().map(|&n| vars[n]).collect();
-
-                    let poly_a = Self::bits_to_poly_signed(&a_vars, self.is_signed);
-                    let poly_b = Self::bits_to_poly_signed(&b_vars, self.is_signed);
+                    let poly_a = Self::bits_to_poly_signed(a_nets, self.is_signed);
+                    let poly_b = Self::bits_to_poly_signed(b_nets, self.is_signed);
 
                     poly_a * poly_b
                 } else {

@@ -9,7 +9,6 @@ pub enum ReductionMode {
     BFS,
     Random,
     Heuristic,
-    Sat,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -18,25 +17,6 @@ pub enum ExtractMode {
     Xor,
     Maj,
     Xor3,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
-pub enum ConeExpansion {
-    None,
-    Low,
-    Medium,
-    High,
-}
-
-impl ConeExpansion {
-    pub const fn pair_ratio_threshold(self) -> u8 {
-        match self {
-            Self::None => 10,
-            Self::Low => 9,
-            Self::Medium => 5,
-            Self::High => 0,
-        }
-    }
 }
 
 #[derive(Clone, Parser, Debug)]
@@ -74,6 +54,9 @@ pub struct Config {
     #[arg(long, default_value_t = false, help = "Enable dual variables")]
     pub flip: bool,
 
+    #[arg(long, conflicts_with = "flip", help = "Dynamically learn simplification rules with SAT")]
+    pub sat: bool,
+
     #[arg(
         long,
         default_value_t = false,
@@ -89,14 +72,6 @@ pub struct Config {
 
     #[arg(short, long, value_enum, default_value_t = ReductionMode::Heuristic, help = "Reduction mode")]
     pub mode: ReductionMode,
-
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = ConeExpansion::Medium,
-        help = "Converging-cone expansion level based on the ratio of half-adder input pairs"
-    )]
-    pub cone_expansion: ConeExpansion,
 
     #[arg(short = 'e', long = "extract", value_enum, use_value_delimiter = true, default_values_t = vec![ExtractMode::Adder, ExtractMode::Xor3, ExtractMode::Maj, ExtractMode::Xor], help = "Apply extraction strategy (single) or strategies in sequence (e.g., -e xor,adder,xor3). Default: adder,xor3,maj,xor")]
     pub extract: Vec<ExtractMode>,

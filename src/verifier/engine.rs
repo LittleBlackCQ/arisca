@@ -36,7 +36,7 @@ impl<'a> ReductionEngine<'a> {
             return Ok(());
         }
         if let Some(out_path) = &self.ctx.cfg.meta_file {
-            ReductionMeta::new(self.ctx.vars, &self.state.global_seq, &self.state.poly_sizes)
+            ReductionMeta::new(&self.state.global_seq, &self.state.poly_sizes)
                 .write_json(out_path)?;
         }
         Ok(())
@@ -60,12 +60,11 @@ impl<'a> ReductionEngine<'a> {
     ) -> Result<Option<Polynomial>> {
         match self.ctx.substitutions.get(&var) {
             Some(Substitution::Poly(p)) => Ok(Some(p.clone())),
-            Some(Substitution::Cone(cone, is_conv, base_poly)) => {
+            Some(Substitution::Cone(cone, base_poly)) => {
                 self.apply_reduction(var, base_poly.clone(), guard)?;
                 let (new_poly, cone_seq, poly_sizes) = process_cone(
                     cone,
                     self.state.poly.clone(),
-                    *is_conv,
                     self.ctx,
                     self.size_limit,
                     self.state.flip_manager.as_mut(),

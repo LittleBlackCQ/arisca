@@ -8,13 +8,7 @@ impl fmt::Debug for Term {
 
         let s: Vec<String> = vars
             .iter()
-            .map(|v| {
-                if *v >= 0 {
-                    format!("x{}", v)
-                } else {
-                    format!("|x{:?}|", v)
-                }
-            })
+            .map(|v| format!("x{}", v))
             .collect();
         write!(f, "{}", s.join("*"))
     }

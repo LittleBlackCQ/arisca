@@ -1,21 +1,17 @@
 use serde::Serialize;
-use std::collections::HashMap;
 
 use super::VarId;
 use crate::json::ToJson;
 
 #[derive(Serialize)]
 pub struct ReductionMeta {
-    pub var_map: HashMap<usize, i32>,
-    pub global_seq: Vec<i32>,
+    pub global_seq: Vec<VarId>,
     pub poly_sizes: Vec<usize>,
 }
 
 impl ReductionMeta {
-    pub fn new(vars: &[VarId], global_seq: &[VarId], poly_sizes: &[usize]) -> Self {
-        let var_map = vars.iter().enumerate().map(|(id, &v)| (id, v)).collect();
+    pub fn new(global_seq: &[VarId], poly_sizes: &[usize]) -> Self {
         Self {
-            var_map,
             global_seq: global_seq.to_vec(),
             poly_sizes: poly_sizes.to_vec(),
         }

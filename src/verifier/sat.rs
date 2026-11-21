@@ -1,21 +1,16 @@
-use super::{
-    ReductionContext, ReductionState, SizeGuard,
-    reducer::{self, BasicReducer, PolynomialReducer},
-};
+use super::ReductionContext;
 use crate::{
     Result,
     bipoly::{Polynomial, Term, VarId},
-    circuit::{CircuitSat, NetId, NetLit, SatModel, SatResult},
+    circuit::{Circuit, CircuitSat, NetLit, SatModel, SatResult},
 };
 use rug::Integer;
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
-    convert::Infallible,
     time::{Duration, Instant},
 };
 
-const MIN_TERMS: usize = 100_000;
 const QUERY_TIMEOUT: Duration = Duration::from_millis(20);
 const PHASE_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -33,31 +28,20 @@ struct Group {
     members: Vec<Term>,
 }
 
-pub(super) struct SatReducer {
+pub(super) struct SatLearner {
     sat: CircuitSat,
-    nets: HashMap<VarId, NetId>,
     models: ModelCache,
-    cores: Vec<Vec<NetLit>>,
+    pub cores: Vec<Vec<NetLit>>,
     unknown: HashSet<Vec<NetLit>>,
-    rules: Rules,
-    next_size: usize,
 }
 
-impl SatReducer {
-    pub fn new(ctx: &ReductionContext) -> Self {
+impl SatLearner {
+    pub fn new(circuit: &Circuit, cores: Vec<Vec<NetLit>>) -> Self {
         Self {
-            sat: CircuitSat::new(ctx.circuit),
-            nets: ctx
-                .vars
-                .iter()
-                .enumerate()
-                .map(|(net, &var)| (var, net))
-                .collect(),
-            models: ModelCache::new(ctx.circuit.nets().len()),
-            cores: Vec::new(),
+            sat: CircuitSat::new(circuit),
+            models: ModelCache::new(circuit.nets().len()),
+            cores,
             unknown: HashSet::new(),
-            rules: Rules::default(),
-            next_size: MIN_TERMS,
         }
     }
 
@@ -72,7 +56,7 @@ impl SatReducer {
             return Ok(Status::Unknown);
         }
         let mut assumptions = query.to_vec();
-        assumptions.sort_by_key(|lit| (lit.negative(), ctx.vars[lit.net()]));
+        assumptions.sort_by_key(|lit| (lit.negative(), lit.net()));
         let timeout = QUERY_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
         if timeout.is_zero() {
             return Ok(Status::Unknown);
@@ -85,7 +69,6 @@ impl SatReducer {
             }
             SatResult::Unsat(mut core) => {
                 core.sort_unstable();
-                self.rules.add(&core, ctx.vars);
                 self.cores.push(core);
                 Status::Zero
             }
@@ -96,9 +79,17 @@ impl SatReducer {
         })
     }
 
-    fn pairs(&mut self, nets: &[NetId], ctx: &ReductionContext) -> Result<()> {
+    pub fn pairs(&mut self, poly: &Polynomial, ctx: &ReductionContext) -> Result<()> {
+        let mut counts = HashMap::<VarId, usize>::new();
+        for term in poly.terms.keys() {
+            for &var in term.vars() {
+                *counts.entry(var).or_default() += 1;
+            }
+        }
+        let mut nets: Vec<_> = counts.keys().copied().collect();
+        nets.sort_by_key(|&v| (Reverse(counts[&v]), v));
         let mut active = vec![false; ctx.circuit.nets().len()];
-        for &net in nets {
+        for &net in &nets {
             active[net] = true;
         }
         let mut cores: Vec<_> = self
@@ -181,39 +172,16 @@ impl SatReducer {
         Ok(status)
     }
 
-    fn apply_rules(&self, poly: &mut Polynomial, ctx: &ReductionContext) {
-        self.rules.apply(poly);
-        if let Some(modulus) = ctx.modulus {
-            poly.mod_by_const(modulus);
-        }
-    }
-
-    fn learn(&mut self, poly: &mut Polynomial, ctx: &ReductionContext) -> Result<()> {
-        let mut counts = HashMap::<VarId, usize>::new();
-        for term in poly.terms.keys() {
-            for &var in term.vars() {
-                *counts.entry(var).or_default() += 1;
-            }
-        }
-        let mut vars: Vec<_> = counts.keys().copied().collect();
-        vars.sort_by_key(|&v| (Reverse(counts[&v]), v));
-        let nets: Vec<_> = vars.iter().map(|v| self.nets[v]).collect();
-        self.pairs(&nets, ctx)?;
-        self.apply_rules(poly, ctx);
-        if poly.size() <= MIN_TERMS {
-            return Ok(());
-        }
-
+    pub fn monomials(&mut self, poly: &Polynomial, ctx: &ReductionContext) -> Result<Vec<Term>> {
         let mut groups: Vec<_> = poly
             .terms
             .iter()
             .map(|(term, coefficient)| {
-                let mut literals: Vec<_> = term
+                let literals = term
                     .vars()
                     .iter()
-                    .map(|var| NetLit::from_positive(self.nets[var]))
+                    .map(|var| NetLit::from_positive(*var))
                     .collect();
-                literals.sort_unstable();
                 Group {
                     literals,
                     coefficient: coefficient.clone(),
@@ -221,6 +189,7 @@ impl SatReducer {
                 }
             })
             .collect();
+        let mut zero = Vec::new();
         for mixed in [false, true] {
             if mixed {
                 groups = factor(groups, ctx)?;
@@ -231,9 +200,7 @@ impl SatReducer {
                 .zip(status)
                 .filter_map(|(group, status)| {
                     if status == Status::Zero {
-                        for term in &group.members {
-                            poly.terms.remove(term);
-                        }
+                        zero.extend(group.members);
                         None
                     } else {
                         Some(group)
@@ -241,54 +208,7 @@ impl SatReducer {
                 })
                 .collect();
         }
-        self.apply_rules(poly, ctx);
-        Ok(())
-    }
-}
-
-impl PolynomialReducer for SatReducer {
-    fn simplify(
-        &mut self,
-        poly: &mut Polynomial,
-        ctx: &ReductionContext,
-        scope: &str,
-    ) -> Result<()> {
-        if poly.size() <= self.next_size {
-            return Ok(());
-        }
-        let start = Instant::now();
-        let before = poly.size();
-        self.apply_rules(poly, ctx);
-        if poly.size() > MIN_TERMS {
-            self.learn(poly, ctx)?;
-        }
-        self.next_size = poly.size().saturating_mul(2).max(MIN_TERMS);
-        debug_step!(
-            scope; progress; "SAT cores", self.cores.len();
-            "Poly size: {} -> {}, Time: {:.3}s",
-            before,
-            poly.size(),
-            start.elapsed().as_secs_f64()
-        );
-        Ok(())
-    }
-
-    fn substitute(
-        &self,
-        state: &mut ReductionState,
-        var: VarId,
-        replacement: &Polynomial,
-        guard: Option<&SizeGuard>,
-        ctx: &ReductionContext,
-    ) -> Result<()> {
-        if self.rules.is_empty() {
-            return BasicReducer.substitute(state, var, replacement, guard, ctx);
-        }
-        reducer::substitute(state, var, replacement, guard, ctx, |poly, term, coeff| {
-            if let Some(term) = self.rules.normalize(term) {
-                poly.insert(term, coeff);
-            }
-        })
+        Ok(zero)
     }
 }
 
@@ -333,13 +253,7 @@ fn factor(mut groups: Vec<Group>, ctx: &ReductionContext) -> Result<Vec<Group>> 
                 continue;
             }
             let literals = groups[i].literals.clone();
-            let mut positive: Vec<_> = literals
-                .iter()
-                .enumerate()
-                .filter(|(_, lit)| !lit.negative())
-                .collect();
-            positive.sort_by_key(|(_, lit)| ctx.vars[lit.net()]);
-            for (position, lit) in positive {
+            for (position, lit) in literals.iter().enumerate().filter(|(_, lit)| !lit.negative()) {
                 let mut base = literals.clone();
                 base.remove(position);
                 if let Some(&j) = lookup.get(&base) {
@@ -425,98 +339,5 @@ impl ModelCache {
             }
         }
         false
-    }
-}
-
-#[derive(Default)]
-struct Rules {
-    by_pivot: HashMap<VarId, Vec<Rule>>,
-}
-
-struct Rule {
-    required: Vec<VarId>,
-    remove: Option<VarId>,
-    signature: u128,
-}
-
-impl Rules {
-    fn add(&mut self, core: &[NetLit], vars: &[VarId]) {
-        let mut negative = core.iter().filter(|lit| lit.negative());
-        let remove = negative.next().map(|lit| vars[lit.net()]);
-        if negative.next().is_some() {
-            return;
-        }
-        let mut required: Vec<_> = core.iter().map(|lit| vars[lit.net()]).collect();
-        required.sort_unstable();
-        required.dedup();
-        assert!(
-            !required.is_empty(),
-            "the circuit itself must be satisfiable"
-        );
-        let rules = self.by_pivot.entry(*required.last().unwrap()).or_default();
-        if rules
-            .iter()
-            .any(|rule| rule.required == required && rule.remove == remove)
-        {
-            return;
-        }
-        let signature = Self::signature(&required);
-        rules.push(Rule {
-            required,
-            remove,
-            signature,
-        });
-    }
-
-    fn is_empty(&self) -> bool {
-        self.by_pivot.is_empty()
-    }
-
-    fn signature(vars: &[VarId]) -> u128 {
-        vars.iter().fold(0, |bits, &v| {
-            bits | (1u128 << ((v as u32).wrapping_mul(0x9e3779b9) >> 25))
-        })
-    }
-
-    fn matching_rule(&self, term: &Term, signature: u128) -> Option<&Rule> {
-        for var in term.vars().iter().rev() {
-            if let Some(rules) = self.by_pivot.get(var) {
-                for rule in rules {
-                    if rule.signature & !signature == 0
-                        && rule.required.iter().all(|v| term.contains(v))
-                    {
-                        return Some(rule);
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    fn normalize(&self, mut term: Term) -> Option<Term> {
-        let signature = Self::signature(term.vars());
-        while let Some(rule) = self.matching_rule(&term, signature) {
-            match rule.remove {
-                Some(var) => term = term.remove_var(&var).unwrap(),
-                None => return None,
-            }
-        }
-        Some(term)
-    }
-
-    fn apply(&self, poly: &mut Polynomial) {
-        poly.rewrite_terms::<Infallible>(
-            |term| {
-                self.matching_rule(term, Self::signature(term.vars()))
-                    .is_some()
-            },
-            |result, term, coefficient| {
-                if let Some(term) = self.normalize(term) {
-                    result.insert(term, coefficient);
-                }
-                Ok(())
-            },
-        )
-        .unwrap();
     }
 }

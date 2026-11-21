@@ -34,7 +34,7 @@ impl Polynomial {
         Self { terms }
     }
 
-    pub fn from_vars(vars: Vec<i32>, c: Integer) -> Self {
+    pub fn from_vars(vars: Vec<VarId>, c: Integer) -> Self {
         let mut terms = BTreeMap::new();
         if !c.is_zero() {
             terms.insert(Term::new(vars), c);

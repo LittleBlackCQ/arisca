@@ -1,3 +1,4 @@
+mod beam;
 pub mod engine;
 pub mod flip;
 pub mod guard;
@@ -9,11 +10,13 @@ mod sat;
 pub mod spec;
 pub mod topo;
 
+use beam::BeamSearch;
 use engine::ReductionEngine;
 use flip::FlipManager;
 use guard::SizeGuard;
 use meta::ReductionMeta;
 use policy::{DefaultPolicy, LazyGreedyPolicy, RandomPolicy, ReductionAction, ReductionPolicy};
+pub use reducer::SimplifyState;
 use reducer::{PolynomialReducer, Reducer};
 use spec::ArithmeticSpec;
 use topo::{Domain, TopoVar, VarDomain, VecVar};
@@ -74,6 +77,7 @@ pub struct ReductionState {
     pub flip_manager: Option<FlipManager>,
     pub global_seq: Vec<VarId>,
     pub poly_sizes: Vec<usize>,
+    pub simplify: SimplifyState,
 }
 
 pub fn init_poly_map(circuit: &Circuit) -> HashMap<VarId, Polynomial> {
@@ -225,18 +229,20 @@ fn process_cone(
     size_limit: Option<usize>,
     external_flip: Option<&mut FlipManager>,
     reducer: &mut dyn PolynomialReducer,
-) -> Result<(Polynomial, Vec<VarId>, Vec<usize>)> {
+    simplify: &SimplifyState,
+) -> Result<ReductionState> {
     let mut run_sub = |p: Polynomial,
                        dom: Domain,
                        limit: Option<usize>,
                        policy: &mut dyn ReductionPolicy|
      -> Result<ReductionState> {
         let state = ReductionState {
+            poly_sizes: vec![p.size()],
             poly: p,
             var_domain: dom,
             flip_manager: external_flip.as_ref().map(|f| (*f).clone()),
             global_seq: Vec::new(),
-            poly_sizes: Vec::new(),
+            simplify: simplify.clone(),
         };
         let engine =
             ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, limit, reducer);
@@ -244,40 +250,66 @@ fn process_cone(
     };
     let adj = build_cone_adj(cone, ctx);
     let topo = TopoVar::new(adj);
-    let state = run_sub(
-        poly.clone(),
-        Domain::Vec(VecVar::new(topo.bfs())),
-        size_limit,
-        &mut DefaultPolicy {},
-    )
-    .or_else(|err| {
-        debug_step!(
-            format!("CONE_{}", cone.root); fallback; "BFS failed, fallback to DFS";
-            "Error: {}", err
-        );
+    let mut state = if ctx.cfg.delay {
+        match ctx.cfg.mode {
+            ReductionMode::BFS => run_sub(
+                poly,
+                Domain::Vec(VecVar::new(topo.bfs())),
+                size_limit,
+                &mut DefaultPolicy {},
+            )?,
+            ReductionMode::DFS => run_sub(
+                poly,
+                Domain::Vec(VecVar::new(topo.dfs())),
+                size_limit,
+                &mut DefaultPolicy {},
+            )?,
+            ReductionMode::Random => {
+                run_sub(poly, Domain::Topo(topo), size_limit, &mut RandomPolicy {})?
+            }
+            ReductionMode::Heuristic | ReductionMode::Beam => run_sub(
+                poly,
+                Domain::Topo(topo),
+                size_limit,
+                &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
+            )?,
+        }
+    } else {
         run_sub(
             poly.clone(),
-            Domain::Vec(VecVar::new(topo.dfs())),
+            Domain::Vec(VecVar::new(topo.bfs())),
             size_limit,
             &mut DefaultPolicy {},
         )
-    })
-    .or_else(|err| {
-        debug_step!(
-            format!("CONE_{}", cone.root); fallback; "DFS failed, fallback to GREEDY";
-            "Error: {}", err
-        );
-        run_sub(
-            poly,
-            Domain::Topo(topo),
-            size_limit.map(|limit| limit.saturating_mul(10)),
-            &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
-        )
-    })?;
-    if let (Some(ext), Some(sub_fm)) = (external_flip, state.flip_manager) {
+        .or_else(|err| {
+            debug_step!(
+                format!("CONE_{}", cone.root); fallback; "BFS failed, fallback to DFS";
+                "Error: {}", err
+            );
+            run_sub(
+                poly.clone(),
+                Domain::Vec(VecVar::new(topo.dfs())),
+                size_limit,
+                &mut DefaultPolicy {},
+            )
+        })
+        .or_else(|err| {
+            debug_step!(
+                format!("CONE_{}", cone.root); fallback; "DFS failed, fallback to GREEDY";
+                "Error: {}", err
+            );
+            run_sub(
+                poly,
+                Domain::Topo(topo),
+                size_limit.map(|limit| limit.saturating_mul(10)),
+                &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
+            )
+        })?
+    };
+    if let (Some(ext), Some(sub_fm)) = (external_flip, state.flip_manager.take()) {
         ext.update(&sub_fm);
     }
-    Ok((state.poly, state.global_seq, state.poly_sizes))
+    Ok(state)
 }
 
 pub fn verify(
@@ -296,6 +328,16 @@ pub(crate) fn verify_with_cancel(
 ) -> Result<ReductionState> {
     if cfg.sat && cfg.flip {
         return Err("SAT learning cannot be combined with flip.".into());
+    }
+    if matches!(cfg.mode, ReductionMode::Beam)
+        && (cfg.beam.expansion_width == 0
+            || cfg.beam.frontier_width == 0
+            || !cfg.beam.anneal_base.is_finite()
+            || cfg.beam.anneal_base < 1.0)
+    {
+        return Err(
+            "Beam widths must be positive and anneal-base must be finite and at least 1.".into(),
+        );
     }
     let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
 
@@ -317,6 +359,7 @@ pub(crate) fn verify_with_cancel(
     };
 
     let mut reducer = Reducer::new(circuit, cfg.sat);
+    let mut poly_sizes = vec![start_poly.size()];
     for cone in find_ffcc(circuit) {
         let root_var = cone.root;
         final_adj.insert(root_var, cone.inputs.clone());
@@ -329,11 +372,19 @@ pub(crate) fn verify_with_cancel(
             }
         } else {
             if let Some(Substitution::Poly(base_p)) = main_ctx.substitutions.remove(&root_var) {
-                let (optimized, _, _) =
-                    process_cone(&cone, base_p, &main_ctx, size_limit, None, &mut reducer)?;
+                let state = process_cone(
+                    &cone,
+                    base_p,
+                    &main_ctx,
+                    size_limit,
+                    None,
+                    &mut reducer,
+                    &SimplifyState::default(),
+                )?;
+                poly_sizes.extend(state.poly_sizes);
                 main_ctx
                     .substitutions
-                    .insert(root_var, Substitution::Poly(optimized));
+                    .insert(root_var, Substitution::Poly(state.poly));
             }
         }
     }
@@ -355,12 +406,12 @@ pub(crate) fn verify_with_cancel(
     );
 
     let main_state = ReductionState {
-        poly_sizes: vec![start_poly.size()],
+        poly_sizes,
         poly: start_poly,
         var_domain: match cfg.mode {
             ReductionMode::BFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
             ReductionMode::DFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).dfs())),
-            ReductionMode::Random | ReductionMode::Heuristic => {
+            ReductionMode::Random | ReductionMode::Heuristic | ReductionMode::Beam => {
                 Domain::Topo(TopoVar::new(final_adj))
             }
         },
@@ -370,15 +421,26 @@ pub(crate) fn verify_with_cancel(
             None
         },
         global_seq: Vec::new(),
+        simplify: SimplifyState::default(),
     };
 
-    let mut main_policy: Box<dyn ReductionPolicy> = match cfg.mode {
-        ReductionMode::BFS | ReductionMode::DFS => Box::new(DefaultPolicy {}),
-        ReductionMode::Random => Box::new(RandomPolicy {}),
-        ReductionMode::Heuristic => Box::new(LazyGreedyPolicy::new(cfg.max_ratio)),
+    let state = if matches!(cfg.mode, ReductionMode::Beam) {
+        BeamSearch::new(cfg.max_ratio, &cfg.beam).run(
+            &main_ctx,
+            main_state,
+            size_limit,
+            &mut reducer,
+        )?
+    } else {
+        let mut main_policy: Box<dyn ReductionPolicy> = match cfg.mode {
+            ReductionMode::BFS | ReductionMode::DFS => Box::new(DefaultPolicy {}),
+            ReductionMode::Random => Box::new(RandomPolicy {}),
+            ReductionMode::Heuristic => Box::new(LazyGreedyPolicy::new(cfg.max_ratio)),
+            ReductionMode::Beam => unreachable!(),
+        };
+        let engine = ReductionEngine::new("MAIN", &main_ctx, main_state, size_limit, &mut reducer);
+        engine.run(&mut *main_policy)?
     };
-    let engine = ReductionEngine::new("MAIN", &main_ctx, main_state, size_limit, &mut reducer);
-    let state = engine.run(&mut *main_policy)?;
 
     if let Some(out_path) = &cfg.meta_file {
         ReductionMeta::new(&state.global_seq, &state.poly_sizes).write_json(out_path)?;

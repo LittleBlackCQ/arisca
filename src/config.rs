@@ -1,4 +1,4 @@
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, ValueEnum};
 use env_logger::{Builder, Env, Target};
 use std::fs::File;
 use std::path::PathBuf;
@@ -9,6 +9,30 @@ pub enum ReductionMode {
     BFS,
     Random,
     Heuristic,
+    Beam,
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct BeamConfig {
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..), help = "Expansions sampled from each beam state")]
+    pub expansion_width: u32,
+
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..), help = "Beam states retained after each iteration")]
+    pub frontier_width: u32,
+
+    #[arg(
+        long,
+        default_value_t = 2,
+        help = "Greedy rollout steps per sampled expansion"
+    )]
+    pub rollout_steps: usize,
+
+    #[arg(
+        long,
+        default_value_t = 2.0,
+        help = "Annealing strength; 1 disables annealing"
+    )]
+    pub anneal_base: f64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, ValueEnum)]
@@ -47,14 +71,18 @@ pub struct Config {
     #[arg(
         long,
         default_value_t = 1000000,
-        help = "Polynomial size limit for portfolio workers (ignored in single-run mode)"
+        help = "Polynomial size limit for beam search and portfolio workers"
     )]
     pub size_limit: usize,
 
     #[arg(long, default_value_t = false, help = "Enable dual variables")]
     pub flip: bool,
 
-    #[arg(long, conflicts_with = "flip", help = "Dynamically learn simplification rules with SAT")]
+    #[arg(
+        long,
+        conflicts_with = "flip",
+        help = "Dynamically learn simplification rules with SAT"
+    )]
     pub sat: bool,
 
     #[arg(
@@ -72,6 +100,9 @@ pub struct Config {
 
     #[arg(short, long, value_enum, default_value_t = ReductionMode::Heuristic, help = "Reduction mode")]
     pub mode: ReductionMode,
+
+    #[command(flatten)]
+    pub beam: BeamConfig,
 
     #[arg(short = 'e', long = "extract", value_enum, use_value_delimiter = true, default_values_t = vec![ExtractMode::Adder, ExtractMode::Xor3, ExtractMode::Maj, ExtractMode::Xor], help = "Apply extraction strategy (single) or strategies in sequence (e.g., -e xor,adder,xor3). Default: adder,xor3,maj,xor")]
     pub extract: Vec<ExtractMode>,

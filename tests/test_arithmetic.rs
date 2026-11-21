@@ -90,3 +90,25 @@ fn test_divider() {
     ]);
     assert!(arisca::run(cfg).unwrap().is_zero(), "5-bit divider verification failed");
 }
+
+#[test]
+fn test_beam_divider() {
+    let cfg = Config::parse_from([
+        "arisca",
+        "examples/divider.aig",
+        "--spec",
+        "[5] = o[5]*[5] + o[5]",
+        "--mode",
+        "beam",
+        "--expansion-width",
+        "2",
+        "--frontier-width",
+        "2",
+        "--rollout-steps",
+        "2",
+    ]);
+    assert!(
+        arisca::run(cfg).unwrap().is_zero(),
+        "5-bit divider beam verification failed"
+    );
+}

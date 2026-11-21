@@ -39,6 +39,10 @@ fn base_args(cfg: &Config) -> Vec<String> {
         format!("--max-ratio={}", cfg.max_ratio),
         format!("--size-limit={}", cfg.size_limit),
         format!("--mode={}", value_name(&cfg.mode)),
+        format!("--expansion-width={}", cfg.beam.expansion_width),
+        format!("--frontier-width={}", cfg.beam.frontier_width),
+        format!("--rollout-steps={}", cfg.beam.rollout_steps),
+        format!("--anneal-base={}", cfg.beam.anneal_base),
         format!(
             "--extract={}",
             cfg.extract
@@ -58,7 +62,6 @@ fn base_args(cfg: &Config) -> Vec<String> {
                 .map(|path| format!("--meta-file={}", path.to_string_lossy())),
             cfg.spec_str.as_ref().map(|spec| format!("--spec={spec}")),
             cfg.signed.then(|| "--signed".into()),
-            cfg.sat.then(|| "--sat".into()),
         ]
         .into_iter()
         .flatten(),

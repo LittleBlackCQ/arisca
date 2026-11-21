@@ -6,4 +6,7 @@ workers = [
     "-m dfs",
     "-m heuristic --delay",
     "-m heuristic --delay --flip",
+    "-m beam --delay",
+    "-m heuristic --delay --sat",
+    "-m beam --delay --sat",
 ]

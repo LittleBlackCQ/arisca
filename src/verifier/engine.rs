@@ -53,42 +53,33 @@ impl<'a> ReductionEngine<'a> {
             .substitute(&mut self.state, var, &gate_poly, guard, self.ctx)
     }
 
-    fn resolve_substitution(
-        &mut self,
-        var: VarId,
-        guard: Option<&SizeGuard>,
-    ) -> Result<Option<Polynomial>> {
+    pub fn reduce_var(&mut self, var: VarId, guard: Option<&SizeGuard>) -> Result<()> {
+        self.state.var_domain.update(var);
+        self.state.global_seq.push(var);
+
         match self.ctx.substitutions.get(&var) {
-            Some(Substitution::Poly(p)) => Ok(Some(p.clone())),
+            Some(Substitution::Poly(p)) => {
+                self.apply_reduction(var, p.clone(), guard)?;
+                self.state.poly_sizes.push(self.state.poly.size());
+            }
             Some(Substitution::Cone(cone, base_poly)) => {
                 self.apply_reduction(var, base_poly.clone(), guard)?;
-                let (new_poly, cone_seq, poly_sizes) = process_cone(
+                let state = process_cone(
                     cone,
                     self.state.poly.clone(),
                     self.ctx,
                     self.size_limit,
                     self.state.flip_manager.as_mut(),
                     self.reducer,
+                    &self.state.simplify,
                 )?;
-                self.state.poly = new_poly;
-                self.state.global_seq.extend(cone_seq);
-                self.state.poly_sizes.extend(poly_sizes);
-                Ok(None)
+                self.state.poly = state.poly;
+                self.state.global_seq.extend(state.global_seq);
+                self.state.poly_sizes.extend(state.poly_sizes);
+                self.state.simplify = state.simplify;
             }
-            None => Ok(None),
+            None => self.state.poly_sizes.push(self.state.poly.size()),
         }
-    }
-
-    pub fn reduce_var(&mut self, var: VarId, guard: Option<&SizeGuard>) -> Result<()> {
-        self.state.var_domain.update(var);
-
-        self.state.global_seq.push(var);
-
-        if let Some(gate_poly) = self.resolve_substitution(var, guard)? {
-            self.apply_reduction(var, gate_poly, guard)?;
-        };
-
-        self.state.poly_sizes.push(self.state.poly.size());
 
         Ok(())
     }
@@ -99,7 +90,7 @@ impl<'a> ReductionEngine<'a> {
         loop {
             self.ctx.check_cancelled()?;
             self.reducer
-                .simplify(&mut self.state.poly, self.ctx, &self.name)?;
+                .simplify(&mut self.state, self.ctx, &self.name)?;
             if let Some(size_limit) = self.size_limit {
                 if self.state.poly.size() > size_limit {
                     self.write_partial_meta()?;

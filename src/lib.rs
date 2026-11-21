@@ -45,7 +45,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync + 'stati
 use aiger::AigerParser;
 use bipoly::Polynomial;
 use circuit::{AdderExtractor, GenericExtractor, MajExtractor, Xor3Extractor, XorExtractor};
-use config::{Config, ExtractMode};
+use config::{Config, ExtractMode, ReductionMode};
 use portfolio::portfolio_main;
 use verifier::verify;
 
@@ -65,7 +65,8 @@ pub fn run(cfg: Config) -> Result<Polynomial> {
     let state = if cfg.portfolio || cfg.portfolio_config.is_some() {
         portfolio_main(circuit, cfg)?
     } else {
-        verify(&circuit, &cfg, None)?
+        let size_limit = matches!(cfg.mode, ReductionMode::Beam).then_some(cfg.size_limit);
+        verify(&circuit, &cfg, size_limit)?
     };
     log::info!(
         "Execution Summary:\n    - {:.<25} {}\n    - {:.<25} {:?}",

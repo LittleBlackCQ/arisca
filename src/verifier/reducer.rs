@@ -8,15 +8,42 @@ use std::time::Instant;
 
 const MIN_TERMS: usize = 100_000;
 
+#[derive(Clone)]
+pub struct SimplifyState {
+    next_size: usize,
+    applied_rules: usize,
+}
+
+impl Default for SimplifyState {
+    fn default() -> Self {
+        Self {
+            next_size: MIN_TERMS,
+            applied_rules: 0,
+        }
+    }
+}
+
 pub(super) trait PolynomialReducer {
     fn rules(&self) -> &Rules;
 
+    fn apply_rules(&self, state: &mut ReductionState, ctx: &ReductionContext) {
+        if state.simplify.applied_rules == self.rules().len() {
+            return;
+        }
+        self.rules().apply(&mut state.poly);
+        if let Some(modulus) = ctx.modulus {
+            state.poly.mod_by_const(modulus);
+        }
+        state.simplify.applied_rules = self.rules().len();
+    }
+
     fn simplify(
         &mut self,
-        _poly: &mut Polynomial,
-        _ctx: &ReductionContext,
+        state: &mut ReductionState,
+        ctx: &ReductionContext,
         _scope: &str,
     ) -> Result<()> {
+        self.apply_rules(state, ctx);
         Ok(())
     }
 
@@ -66,7 +93,6 @@ pub(super) trait PolynomialReducer {
 pub(super) struct Reducer {
     rules: Rules,
     sat: Option<SatLearner>,
-    next_size: usize,
 }
 
 impl Reducer {
@@ -92,7 +118,6 @@ impl Reducer {
         Self {
             rules,
             sat: sat.then(|| SatLearner::new(circuit, cores)),
-            next_size: MIN_TERMS,
         }
     }
 }
@@ -104,22 +129,20 @@ impl PolynomialReducer for Reducer {
 
     fn simplify(
         &mut self,
-        poly: &mut Polynomial,
+        state: &mut ReductionState,
         ctx: &ReductionContext,
         scope: &str,
     ) -> Result<()> {
+        let start = Instant::now();
+        let before = state.poly.size();
+        self.apply_rules(state, ctx);
         let Some(sat) = &mut self.sat else {
             return Ok(());
         };
-        if poly.size() <= self.next_size {
+        if state.poly.size() <= state.simplify.next_size {
             return Ok(());
         }
-        let start = Instant::now();
-        let before = poly.size();
-        self.rules.apply(poly);
-        if let Some(modulus) = ctx.modulus {
-            poly.mod_by_const(modulus);
-        }
+        let poly = &mut state.poly;
         for pairs in [true, false] {
             if poly.size() <= MIN_TERMS {
                 break;
@@ -140,7 +163,8 @@ impl PolynomialReducer for Reducer {
                 poly.mod_by_const(modulus);
             }
         }
-        self.next_size = poly.size().saturating_mul(2).max(MIN_TERMS);
+        state.simplify.next_size = poly.size().saturating_mul(2).max(MIN_TERMS);
+        state.simplify.applied_rules = self.rules.len();
         debug_step!(
             scope; progress; "SAT cores", sat.cores.len();
             "Poly size: {} -> {}, Time: {:.3}s",

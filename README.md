@@ -37,6 +37,25 @@ When no `--spec` is given, Arisca assumes the circuit is a **multiplier**: it sp
 cargo run --release --bin arisca examples/multiplier_simple.aig
 ```
 
+Use `--mode beam` for beam search, and add `--sat` to learn simplification
+rules during rewriting. SAT learning can be combined with any reduction mode,
+but cannot be combined with `--flip`.
+
+```bash
+cargo run --release --bin arisca examples/multiplier_simple.aig \
+  --mode beam --delay --sat --expansion-width 2 --frontier-width 2 --rollout-steps 2
+```
+
+Beam candidates share learned rules and SAT caches. SAT learning runs as
+selected states advance and within delayed cones, including cones evaluated
+during probes. New rules update pending candidates before they are scored.
+Each candidate keeps its own growth threshold. `--size-limit` bounds polynomial size in beam
+search and portfolio workers.
+
+With `--portfolio`, `portfolio.toml` selects each worker's mode and optional
+`--sat`, `--delay`, and `--flip` flags independently. The default portfolio
+includes heuristic, beam, and SAT-enabled workers.
+
 ### Specifying the arithmetic function with `--spec`
 
 The `--spec` flag describes how input bits are grouped into variables and what arithmetic relationship the circuit should satisfy.

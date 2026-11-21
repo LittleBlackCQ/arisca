@@ -10,6 +10,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Rules {
     by_pivot: HashMap<VarId, Vec<Rule>>,
+    count: usize,
 }
 
 struct Rule {
@@ -45,6 +46,11 @@ impl Rules {
             remove,
             signature,
         });
+        self.count += 1;
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
     }
 
     pub fn vars(&self) -> HashSet<VarId> {

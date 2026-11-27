@@ -160,6 +160,8 @@ impl ToJson for Circuit {
             "graph_id": graph_id,
             "num_nodes": self.nodes.len(),
             "num_nets": self.nets.len(),
+            "inputs": self.inputs(),
+            "outputs": self.outputs().iter().map(|lit| (lit.net(), lit.negative() as u8)).collect::<Vec<_>>(),
             "hypergraph": {
                 "nodes": self.nodes.iter().map(|n| {
                     json!({

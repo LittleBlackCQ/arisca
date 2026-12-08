@@ -345,7 +345,7 @@ pub(crate) fn verify_with_cancel(
     }
     let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
 
-    let start_poly = spec.build_golden(circuit.inputs(), circuit.outputs());
+    let start_poly = spec.build_golden(circuit.inputs(), circuit.outputs())?;
     let modulus = spec.modulus(circuit.outputs());
     let mut substitutions = HashMap::new();
     for (v, p) in init_poly_map(circuit) {

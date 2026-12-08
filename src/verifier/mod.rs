@@ -24,7 +24,7 @@ use topo::{Domain, TopoVar, VarDomain, VecVar};
 use crate::{
     Result,
     bipoly::{Polynomial, VarId},
-    circuit::{Circuit, Cone, Gate, NetId},
+    circuit::{Circuit, Cone, Gate, NetId, NetLit},
     config::{Config, ReductionMode},
     json::ToJson,
 };
@@ -80,24 +80,28 @@ pub struct ReductionState {
     pub simplify: SimplifyState,
 }
 
+fn literal_to_poly(literal: &NetLit) -> Polynomial {
+    let positive = if literal.net() == 0 {
+        Polynomial::new()
+    } else {
+        Polynomial::from_var(literal.net(), Integer::from(1))
+    };
+    if literal.negative() {
+        Polynomial::from_constant(Integer::from(1)) - positive
+    } else {
+        positive
+    }
+}
+
 pub fn init_poly_map(circuit: &Circuit) -> HashMap<VarId, Polynomial> {
     let mut poly_map = HashMap::new();
 
-    let one = Integer::from(1);
     let two = Integer::from(2);
     let four = Integer::from(4);
-    let one_poly = Polynomial::from_constant(one.clone());
 
     for node in circuit.nodes() {
         let outputs = node.outputs();
-        let input_polys: Vec<Polynomial> = node
-            .inputs()
-            .iter()
-            .map(|lit| {
-                let p = Polynomial::from_var(lit.net(), one.clone());
-                if lit.negative() { &one_poly - p } else { p }
-            })
-            .collect();
+        let input_polys: Vec<_> = node.inputs().iter().map(literal_to_poly).collect();
 
         let mut res = vec![Polynomial::new(); node.gate().n_outputs()];
 

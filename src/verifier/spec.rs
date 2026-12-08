@@ -1,3 +1,4 @@
+use super::literal_to_poly;
 use crate::bipoly::{Polynomial, VarId};
 use crate::circuit::{NetId, NetLit};
 
@@ -46,23 +47,14 @@ impl ArithmeticSpec {
         Self::output_bits_to_poly_signed(outputs, is_signed)
     }
 
-    fn output_bit_to_poly(output: &NetLit) -> Polynomial {
-        let var = Polynomial::from_var(output.net(), Integer::from(1));
-        if output.negative() {
-            Polynomial::from_constant(Integer::from(1)) - var
-        } else {
-            var
-        }
-    }
-
     fn output_bits_to_poly_signed(outputs: &[NetLit], is_signed: bool) -> Polynomial {
         if let Some((msb, rest)) = outputs.split_last() {
-            let msb = Self::output_bit_to_poly(msb);
+            let msb = literal_to_poly(msb);
             let init = if is_signed { -msb } else { msb };
 
             rest.iter().rev().fold(init, |acc, output| {
                 acc * Polynomial::from_constant(Integer::from(2))
-                    + Self::output_bit_to_poly(output)
+                    + literal_to_poly(output)
             })
         } else {
             Polynomial::new()

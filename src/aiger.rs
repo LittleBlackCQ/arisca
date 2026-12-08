@@ -1,5 +1,4 @@
 use libc::{FILE, fclose, fopen};
-use log::warn;
 use std::{
     ffi::{CString, c_char, c_void},
     fs::File,
@@ -9,7 +8,17 @@ use std::{
 
 unsafe extern "C" {
     fn aiger_init() -> *mut c_void;
-    fn aiger_read_from_file(aiger: *mut c_void, file: *mut FILE) -> *mut c_char;
+    fn aiger_reset(aiger: *mut c_void);
+    fn aiger_read_from_file(aiger: *mut c_void, file: *mut FILE) -> *const c_char;
+    fn aiger_reencode(aiger: *mut c_void);
+}
+
+struct AigerHandle(*mut c_void);
+
+impl Drop for AigerHandle {
+    fn drop(&mut self) {
+        unsafe { aiger_reset(self.0) };
+    }
 }
 
 #[repr(C)]
@@ -74,29 +83,50 @@ impl AigerParser {
             return Err(format!("'{}' not found.", path.display()));
         }
 
-        let aiger = unsafe { aiger_init() };
-        if !unsafe { aiger_read_from_file(aiger, file) }.is_null() {
+        let handle = AigerHandle(unsafe { aiger_init() });
+        let error = unsafe { aiger_read_from_file(handle.0, file) };
+        unsafe { fclose(file) };
+        if !error.is_null() {
             return Err(format!("read file '{}' failed.", path.display()));
         }
-        unsafe { fclose(file) };
 
-        let aiger = unsafe { &mut *(aiger as *mut Aiger) };
+        let aiger = unsafe { &*handle.0.cast::<Aiger>() };
 
-        if aiger.num_bad > 0
-            || aiger.num_constraints > 0
-            || aiger.num_justice > 0
-            || aiger.num_fairness > 0
-            || aiger.num_latches > 0
+        if let Some((feature, count)) = [
+            ("latches", aiger.num_latches),
+            ("bad properties", aiger.num_bad),
+            ("constraints", aiger.num_constraints),
+            ("justice properties", aiger.num_justice),
+            ("fairness constraints", aiger.num_fairness),
+        ]
+        .into_iter()
+        .find(|&(_, count)| count > 0)
         {
-            warn!(
-                "aiger file contains unsupported features (bad, constraints, justice, fairness, latches)."
-            )
+            return Err(format!(
+                "AIGER file '{}': unsupported features: {feature} ({count})",
+                path.display()
+            ));
         }
 
-        let mut circuit = Circuit::empty();
+        if let Some(circuit) = Self::build_circuit(aiger) {
+            return Ok(circuit);
+        }
 
-        let maxvar = aiger.maxvar as usize;
-        let mut var_to_net = vec![0; maxvar + 1];
+        unsafe { aiger_reencode(handle.0) };
+        let aiger = unsafe { &*handle.0.cast::<Aiger>() };
+        Self::build_circuit(aiger).ok_or_else(|| {
+            format!(
+                "AIGER file '{}': AND input still unresolved after reencoding",
+                path.display()
+            )
+        })
+    }
+
+    fn build_circuit(aiger: &Aiger) -> Option<Circuit> {
+        const UNMAPPED: NetId = NetId::MAX;
+        let mut circuit = Circuit::empty();
+        let mut var_to_net = vec![UNMAPPED; aiger.maxvar as usize + 1];
+        var_to_net[0] = 0;
 
         for i in 0..aiger.num_inputs {
             let sym = unsafe { &*aiger.inputs.add(i as usize) };
@@ -117,6 +147,9 @@ impl AigerParser {
 
             let net0 = var_to_net[rhs0_var];
             let net1 = var_to_net[rhs1_var];
+            if net0 == UNMAPPED || net1 == UNMAPPED {
+                return None;
+            }
 
             let inputs = vec![NetLit::new(net0, rhs0_neg), NetLit::new(net1, rhs1_neg)];
 
@@ -131,7 +164,7 @@ impl AigerParser {
             circuit.set_output(var_to_net[var], neg);
         }
 
-        Ok(circuit)
+        Some(circuit)
     }
 }
 

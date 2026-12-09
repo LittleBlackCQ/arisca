@@ -126,17 +126,19 @@ fn parse_modulus(value: &str) -> Result<Integer, &'static str> {
     }
 }
 
-pub fn init_logger(log_file: Option<&PathBuf>) {
+pub fn init_logger(log_file: Option<&PathBuf>) -> crate::Result<()> {
     let mut builder = Builder::from_env(Env::default().default_filter_or("info"));
 
     builder.format_timestamp(None).format_target(false);
 
     if let Some(log_path) = log_file {
-        let file = File::create(log_path).expect("Unable to create log file.");
+        let file = File::create(log_path)
+            .map_err(|err| format!("Cannot create log file '{}': {err}", log_path.display()))?;
         builder.target(Target::Pipe(Box::new(file)));
     } else {
         builder.target(Target::Stdout);
     }
 
-    builder.init();
+    builder.try_init()?;
+    Ok(())
 }

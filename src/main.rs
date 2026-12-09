@@ -1,24 +1,27 @@
+use std::process::ExitCode;
+
+use arisca::config::{Config, init_logger};
 use log::info;
 
-use arisca::{
-    Result,
-    config::{Config, init_logger},
-};
-
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let cfg = Config::parse_args();
-    init_logger(cfg.log_file.as_ref());
+    let result = init_logger(cfg.log_file.as_ref()).and_then(|()| {
+        info!("Verifying circuit file {:?}", cfg.path);
+        arisca::run(cfg)
+    });
 
-    info!("Verifying circuit file {:?}", cfg.path);
-
-    let result_poly = arisca::run(cfg)?;
-    if result_poly.is_zero() {
-        info!("Verification success!");
-    } else {
-        info!(
-            "Verification failed! Residue polynomial: {:?}.",
-            result_poly
-        )
+    match result {
+        Ok(poly) if poly.is_zero() => {
+            info!("Verification success!");
+            ExitCode::SUCCESS
+        }
+        Ok(poly) => {
+            info!("Verification failed! Residue polynomial: {poly:?}.");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            ExitCode::from(2)
+        }
     }
-    Ok(())
 }

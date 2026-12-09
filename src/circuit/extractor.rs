@@ -2,7 +2,7 @@ use super::sim::Simulator;
 use super::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use log::{debug, info};
+use log::info;
 
 pub trait ExtractorStrategy {
     fn cut_size(&self) -> usize;
@@ -497,13 +497,14 @@ impl AdderExtractor {
                     })
                     .collect();
 
-                // A very common special case in adders
+                // Leave reconverging half-adder outputs for polynomial reduction.
+                /*
                 if *node.gate() == Gate::And
                     && let Some(driver1) = new_circuit.nets_at(inputs[0].net()).driver()
                     && let Some(driver2) = new_circuit.nets_at(inputs[1].net()).driver()
                     && driver1 == driver2
                 {
-                    debug!("Special case: Half adder with same inputs");
+                    log::debug!("Special case: Half adder with same inputs");
                     let node = new_circuit.nodes_at(driver1);
                     if *new_circuit.nodes_at(driver1).gate() == Gate::HalfAdder {
                         let (mut s_lit, mut c_lit) = (inputs[0], inputs[1]);
@@ -528,6 +529,7 @@ impl AdderExtractor {
                         }
                     }
                 }
+                */
 
                 let outs = new_circuit.add_gate(node.gate().clone(), inputs);
                 for (&origin, &mapped) in node.outputs().iter().zip(outs.iter()) {
@@ -1378,17 +1380,17 @@ mod tests {
             vec![NetLit::new(sum, false), NetLit::new(carry, true)],
         )[0];
 
-        // let converge4 = circuit.add_gate(Gate::And, vec![
-        //     NetLit::new(sum, true),
-        //     NetLit::new(carry, false),
-        // ])[0];
-        // This one will panic!
+        let converge4 = circuit.add_gate(
+            Gate::And,
+            vec![NetLit::new(sum, true), NetLit::new(carry, false)],
+        )[0];
 
         circuit.set_output(sum, false);
         circuit.set_output(carry, false);
         circuit.set_output(out3, true);
         circuit.set_output(out4, true);
         circuit.set_output(converge3, true);
+        circuit.set_output(converge4, false);
 
         let new_circuit = AdderExtractor::run(&circuit);
         assert_eq!(

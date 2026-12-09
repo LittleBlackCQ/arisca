@@ -1,7 +1,6 @@
 mod beam;
 pub mod engine;
 pub mod flip;
-pub mod guard;
 pub mod meta;
 pub mod policy;
 mod reducer;
@@ -13,7 +12,6 @@ pub mod topo;
 use beam::BeamSearch;
 use engine::ReductionEngine;
 use flip::FlipManager;
-use guard::SizeGuard;
 use meta::ReductionMeta;
 use policy::{DefaultPolicy, LazyGreedyPolicy, RandomPolicy, ReductionAction, ReductionPolicy};
 pub use reducer::SimplifyState;
@@ -237,80 +235,38 @@ fn process_cone(
     reducer: &mut dyn PolynomialReducer,
     simplify: &SimplifyState,
 ) -> Result<ReductionState> {
-    let mut run_sub = |p: Polynomial,
-                       dom: Domain,
-                       limit: Option<usize>,
-                       policy: &mut dyn ReductionPolicy|
-     -> Result<ReductionState> {
+    let run_sub = |dom: Domain, policy: &mut dyn ReductionPolicy| {
         let state = ReductionState {
-            poly_sizes: vec![p.size()],
-            poly: p,
+            poly_sizes: vec![poly.size()],
+            poly,
             var_domain: dom,
             flip_manager: external_flip.as_ref().map(|f| (*f).clone()),
             global_seq: Vec::new(),
             simplify: simplify.clone(),
         };
-        let engine =
-            ReductionEngine::new(format!("CONE_{}", cone.root), ctx, state, limit, reducer);
+        let engine = ReductionEngine::new(
+            format!("CONE_{}", cone.root),
+            ctx,
+            state,
+            size_limit,
+            reducer,
+        );
         engine.run(policy)
     };
-    let adj = build_cone_adj(cone, ctx);
-    let topo = TopoVar::new(adj);
-    let mut state = if ctx.cfg.delay {
-        match ctx.cfg.mode {
-            ReductionMode::BFS => run_sub(
-                poly,
-                Domain::Vec(VecVar::new(topo.bfs())),
-                size_limit,
-                &mut DefaultPolicy {},
-            )?,
-            ReductionMode::DFS => run_sub(
-                poly,
-                Domain::Vec(VecVar::new(topo.dfs())),
-                size_limit,
-                &mut DefaultPolicy {},
-            )?,
-            ReductionMode::Random => {
-                run_sub(poly, Domain::Topo(topo), size_limit, &mut RandomPolicy {})?
-            }
-            ReductionMode::Heuristic | ReductionMode::Beam => run_sub(
-                poly,
-                Domain::Topo(topo),
-                size_limit,
-                &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
-            )?,
-        }
+    let topo = TopoVar::new(build_cone_adj(cone, ctx));
+    let mode = if ctx.cfg.delay {
+        &ctx.cfg.mode
     } else {
-        run_sub(
-            poly.clone(),
-            Domain::Vec(VecVar::new(topo.bfs())),
-            size_limit,
-            &mut DefaultPolicy {},
-        )
-        .or_else(|err| {
-            debug_step!(
-                format!("CONE_{}", cone.root); fallback; "BFS failed, fallback to DFS";
-                "Error: {}", err
-            );
-            run_sub(
-                poly.clone(),
-                Domain::Vec(VecVar::new(topo.dfs())),
-                size_limit,
-                &mut DefaultPolicy {},
-            )
-        })
-        .or_else(|err| {
-            debug_step!(
-                format!("CONE_{}", cone.root); fallback; "DFS failed, fallback to GREEDY";
-                "Error: {}", err
-            );
-            run_sub(
-                poly,
-                Domain::Topo(topo),
-                size_limit.map(|limit| limit.saturating_mul(10)),
-                &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
-            )
-        })?
+        &ReductionMode::Heuristic
+    };
+    let mut state = match mode {
+        ReductionMode::BFS => run_sub(Domain::Vec(VecVar::new(topo.bfs())), &mut DefaultPolicy)?,
+        ReductionMode::DFS => run_sub(Domain::Vec(VecVar::new(topo.dfs())), &mut DefaultPolicy)?,
+        ReductionMode::Random => run_sub(Domain::Topo(topo), &mut RandomPolicy)?,
+        ReductionMode::Heuristic | ReductionMode::Beam => run_sub(
+            Domain::Topo(topo),
+            &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
+        )?,
     };
     if let (Some(ext), Some(sub_fm)) = (external_flip, state.flip_manager.take()) {
         ext.update(&sub_fm);

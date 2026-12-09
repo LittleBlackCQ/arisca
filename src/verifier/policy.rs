@@ -1,4 +1,4 @@
-use super::{ReductionEngine, ReductionState, SizeGuard, Substitution, VarDomain};
+use super::{ReductionEngine, ReductionState, Substitution, VarDomain};
 use crate::{
     Result,
     bipoly::{Polynomial, VarId},
@@ -6,8 +6,6 @@ use crate::{
 
 use rand::{seq::SliceRandom, thread_rng};
 use std::collections::HashMap;
-
-const PROBE_ABORT_RATIO: usize = 5;
 
 pub enum ReductionAction {
     Reduce(VarId),
@@ -70,9 +68,8 @@ impl ReductionPolicy for LazyGreedyPolicy {
         let current_size = engine.state.poly.size();
         let mut best_candidate: Option<(f64, VarId, ReductionState)> = None;
 
-        let guard = SizeGuard::new(current_size.saturating_mul(PROBE_ABORT_RATIO));
         for &var in &candidates {
-            if let Err(err) = engine.reduce_var(var, Some(&guard)) {
+            if let Err(err) = engine.reduce_var(var) {
                 debug_step!(engine.name; fallback; "Probing failed", var; "Error: {:?}", err);
                 engine.state = origin_state.clone();
                 continue;

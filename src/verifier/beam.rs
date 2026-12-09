@@ -1,5 +1,5 @@
 use super::{
-    PolynomialReducer, ReductionContext, ReductionEngine, ReductionState, SizeGuard,
+    PolynomialReducer, ReductionContext, ReductionEngine, ReductionState,
     policy::build_occurrence_stats,
 };
 use crate::Result;
@@ -256,7 +256,6 @@ impl BeamSearch {
             "Current size: {}",
             current_size,
         );
-        let guard = size_limit.map(SizeGuard::new);
         let mut occ_stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
         occ_stats.sort_by_key(|(v, count)| {
             let sub_size = ctx.substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
@@ -273,7 +272,7 @@ impl BeamSearch {
             let rules_before = reducer.rules().len();
             let mut engine =
                 ReductionEngine::new("BEAM", ctx, entry.origin.clone(), size_limit, reducer);
-            let result = engine.reduce_var(var, guard.as_ref());
+            let result = engine.reduce_var(var);
             let candidate = engine.state;
             ctx.check_cancelled()?;
             let accepted =

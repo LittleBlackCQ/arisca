@@ -5,13 +5,12 @@ use crate::{
     json::ToJson,
     verifier::{ReductionState, meta::ReductionMeta, verify_with_cancel},
 };
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
 
 use log::info;
 use serde::Deserialize;
 use std::{
     fs,
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -29,64 +28,39 @@ struct PortfolioConfig {
     workers: Vec<String>,
 }
 
-fn value_name(value: &impl ValueEnum) -> String {
-    value.to_possible_value().unwrap().get_name().to_owned()
-}
-
-fn base_args(cfg: &Config) -> Vec<String> {
-    let mut args = vec![
-        "worker".into(),
-        cfg.path.to_string_lossy().into_owned(),
-        format!("--max-ratio={}", cfg.max_ratio),
-        format!("--size-limit={}", cfg.size_limit),
-        format!("--mode={}", value_name(&cfg.mode)),
-        format!("--expansion-width={}", cfg.beam.expansion_width),
-        format!("--frontier-width={}", cfg.beam.frontier_width),
-        format!("--rollout-steps={}", cfg.beam.rollout_steps),
-        format!("--anneal-base={}", cfg.beam.anneal_base),
-        format!(
-            "--extract={}",
-            cfg.extract
-                .iter()
-                .map(value_name)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-    ];
-    args.extend(
-        [
-            cfg.log_file
-                .as_ref()
-                .map(|path| format!("--log-file={}", path.to_string_lossy())),
-            cfg.meta_file
-                .as_ref()
-                .map(|path| format!("--meta-file={}", path.to_string_lossy())),
-            cfg.spec_str.as_ref().map(|spec| format!("--spec={spec}")),
-            cfg.modulus.as_ref().map(|modulus| format!("--mod={modulus}")),
-            cfg.signed.then(|| "--signed".into()),
-        ]
-        .into_iter()
-        .flatten(),
-    );
-    args
-}
-
 impl Portfolio {
     pub fn new(cfg: Config) -> Result<Self> {
-        let path = cfg.portfolio_config.as_deref().unwrap_or(Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/portfolio.toml"
-        )));
-        let source = fs::read_to_string(path)?;
-        let workers: PortfolioConfig = toml::from_str(&source)?;
-        let base_args = base_args(&cfg);
+        let workers: PortfolioConfig = match &cfg.portfolio_config {
+            Some(path) => toml::from_str(&fs::read_to_string(path)?)?,
+            None => toml::from_str(include_str!("../portfolio.toml"))?,
+        };
+        let command = Config::command_for_update();
         let configs = workers
             .workers
             .into_iter()
             .enumerate()
             .map(|(id, args)| {
-                let words = args.split_whitespace().map(str::to_owned);
-                let mut worker = Config::try_parse_from(base_args.iter().cloned().chain(words))?;
+                let words = std::iter::once("worker").chain(args.split_whitespace());
+                let mut matches = command.clone().try_get_matches_from(words)?;
+
+                // Only explicit worker arguments should override the base configuration.
+                let implicit: Vec<_> = matches
+                    .ids()
+                    .filter(|id| {
+                        matches.value_source(id.as_str()) != Some(ValueSource::CommandLine)
+                    })
+                    .cloned()
+                    .collect();
+                for id in implicit {
+                    matches.try_clear_id(id.as_str())?;
+                }
+
+                let mut worker = cfg.clone();
+
+                worker.flip = false;
+                worker.sat = false;
+                worker.delay = false;
+                worker.update_from_arg_matches_mut(&mut matches)?;
                 if worker.path != cfg.path
                     || worker.spec_str != cfg.spec_str
                     || worker.modulus != cfg.modulus
@@ -94,7 +68,8 @@ impl Portfolio {
                     || worker.extract != cfg.extract
                 {
                     return Err(
-                        "portfolio workers cannot change path, spec, mod, signed, or extract".into(),
+                        "portfolio workers cannot change path, spec, mod, signed, or extract"
+                            .into(),
                     );
                 }
                 worker.portfolio = false;

@@ -1,4 +1,4 @@
-use super::{ReductionContext, ReductionState, SizeGuard, rules::Rules, sat::SatLearner};
+use super::{ReductionContext, ReductionState, rules::Rules, sat::SatLearner};
 use crate::{
     Result,
     bipoly::{Polynomial, VarId},
@@ -52,7 +52,6 @@ pub(super) trait PolynomialReducer {
         state: &mut ReductionState,
         var: VarId,
         replacement: &Polynomial,
-        guard: Option<&SizeGuard>,
         ctx: &ReductionContext,
     ) -> Result<()> {
         let new_vars = replacement.vars();
@@ -72,9 +71,6 @@ pub(super) trait PolynomialReducer {
                 visited += 1;
                 if visited % 4096 == 0 {
                     ctx.check_cancelled()?;
-                }
-                if let Some(guard) = guard {
-                    guard.check(result.size())?;
                 }
                 Ok(())
             },

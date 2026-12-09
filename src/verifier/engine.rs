@@ -1,6 +1,6 @@
 use super::{
     PolynomialReducer, ReductionAction, ReductionContext, ReductionPolicy, ReductionState,
-    SizeGuard, Substitution, VarDomain, process_cone,
+    Substitution, VarDomain, process_cone,
 };
 use crate::Result;
 use crate::bipoly::{Polynomial, VarId};
@@ -30,28 +30,23 @@ impl<'a> ReductionEngine<'a> {
         }
     }
 
-    fn apply_reduction(
-        &mut self,
-        var: VarId,
-        gate_poly: Polynomial,
-        guard: Option<&SizeGuard>,
-    ) -> Result<()> {
+    fn apply_reduction(&mut self, var: VarId, gate_poly: Polynomial) -> Result<()> {
         debug_step!(self.name; step; "Reducing var", var; "Poly size: {}", gate_poly.size());
         self.reducer
-            .substitute(&mut self.state, var, &gate_poly, guard, self.ctx)
+            .substitute(&mut self.state, var, &gate_poly, self.ctx)
     }
 
-    pub fn reduce_var(&mut self, var: VarId, guard: Option<&SizeGuard>) -> Result<()> {
+    pub fn reduce_var(&mut self, var: VarId) -> Result<()> {
         self.state.var_domain.update(var);
         self.state.global_seq.push(var);
 
         match self.ctx.substitutions.get(&var) {
             Some(Substitution::Poly(p)) => {
-                self.apply_reduction(var, p.clone(), guard)?;
+                self.apply_reduction(var, p.clone())?;
                 self.state.poly_sizes.push(self.state.poly.size());
             }
             Some(Substitution::Cone(cone, base_poly)) => {
-                self.apply_reduction(var, base_poly.clone(), guard)?;
+                self.apply_reduction(var, base_poly.clone())?;
                 let state = process_cone(
                     cone,
                     self.state.poly.clone(),
@@ -89,7 +84,7 @@ impl<'a> ReductionEngine<'a> {
                     debug_step!(self.name; event; "Engine execution stopped.");
                     break;
                 }
-                ReductionAction::Reduce(var) => self.reduce_var(var, None)?,
+                ReductionAction::Reduce(var) => self.reduce_var(var)?,
                 ReductionAction::Replace(state) => {
                     self.state = state;
                 }

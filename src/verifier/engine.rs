@@ -1,10 +1,9 @@
 use super::{
-    PolynomialReducer, ReductionAction, ReductionContext, ReductionMeta, ReductionPolicy,
-    ReductionState, SizeGuard, Substitution, VarDomain, process_cone,
+    PolynomialReducer, ReductionAction, ReductionContext, ReductionPolicy, ReductionState,
+    SizeGuard, Substitution, VarDomain, process_cone,
 };
 use crate::Result;
 use crate::bipoly::{Polynomial, VarId};
-use crate::json::ToJson;
 
 pub struct ReductionEngine<'a> {
     pub name: String,
@@ -29,17 +28,6 @@ impl<'a> ReductionEngine<'a> {
             size_limit,
             reducer,
         }
-    }
-
-    fn write_partial_meta(&self) -> Result<()> {
-        if self.name != "MAIN" {
-            return Ok(());
-        }
-        if let Some(out_path) = &self.ctx.cfg.meta_file {
-            ReductionMeta::new(&self.state.global_seq, &self.state.poly_sizes)
-                .write_json(out_path)?;
-        }
-        Ok(())
     }
 
     fn apply_reduction(
@@ -93,7 +81,6 @@ impl<'a> ReductionEngine<'a> {
                 .simplify(&mut self.state, self.ctx, &self.name)?;
             if let Some(size_limit) = self.size_limit {
                 if self.state.poly.size() > size_limit {
-                    self.write_partial_meta()?;
                     return Err(format!("Size limit exceeded: {:?}", self.state.poly.size()).into());
                 }
             }
@@ -102,12 +89,7 @@ impl<'a> ReductionEngine<'a> {
                     debug_step!(self.name; event; "Engine execution stopped.");
                     break;
                 }
-                ReductionAction::Reduce(var) => {
-                    if let Err(err) = self.reduce_var(var, None) {
-                        self.write_partial_meta()?;
-                        return Err(err);
-                    }
-                }
+                ReductionAction::Reduce(var) => self.reduce_var(var, None)?,
                 ReductionAction::Replace(state) => {
                     self.state = state;
                 }

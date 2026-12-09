@@ -321,7 +321,11 @@ pub fn verify(
     cfg: &Config,
     size_limit: Option<usize>,
 ) -> Result<ReductionState> {
-    verify_with_cancel(circuit, cfg, size_limit, None)
+    let state = verify_with_cancel(circuit, cfg, size_limit, None)?;
+    if let Some(out_path) = &cfg.meta_file {
+        ReductionMeta::new(&state.global_seq, &state.poly_sizes).write_json(out_path)?;
+    }
+    Ok(state)
 }
 
 pub(crate) fn verify_with_cancel(
@@ -364,7 +368,6 @@ pub(crate) fn verify_with_cancel(
     };
 
     let mut reducer = Reducer::new(circuit, cfg.sat);
-    let mut poly_sizes = vec![start_poly.size()];
     for cone in find_ffcc(circuit) {
         let root_var = cone.root;
         final_adj.insert(root_var, cone.inputs.clone());
@@ -386,7 +389,6 @@ pub(crate) fn verify_with_cancel(
                     &mut reducer,
                     &SimplifyState::default(),
                 )?;
-                poly_sizes.extend(state.poly_sizes);
                 main_ctx
                     .substitutions
                     .insert(root_var, Substitution::Poly(state.poly));
@@ -411,7 +413,7 @@ pub(crate) fn verify_with_cancel(
     );
 
     let main_state = ReductionState {
-        poly_sizes,
+        poly_sizes: vec![start_poly.size()],
         poly: start_poly,
         var_domain: match cfg.mode {
             ReductionMode::BFS => Domain::Vec(VecVar::new(TopoVar::new(final_adj).bfs())),
@@ -449,10 +451,6 @@ pub(crate) fn verify_with_cancel(
 
     if let Some(modulus) = &modulus {
         state.poly.mod_by_const(modulus);
-    }
-
-    if let Some(out_path) = &cfg.meta_file {
-        ReductionMeta::new(&state.global_seq, &state.poly_sizes).write_json(out_path)?;
     }
 
     Ok(state)

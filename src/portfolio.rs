@@ -2,7 +2,8 @@ use crate::config::Config;
 use crate::{
     Result,
     circuit::Circuit,
-    verifier::{ReductionState, verify_with_cancel},
+    json::ToJson,
+    verifier::{ReductionState, meta::ReductionMeta, verify_with_cancel},
 };
 use clap::{Parser, ValueEnum};
 
@@ -128,22 +129,22 @@ impl Portfolio {
                     Some(cfg.size_limit),
                     Some(&cancelled_clone),
                 );
-                let _ = tx_clone.send((result, worker_name));
+                let _ = tx_clone.send((result, worker_name, cfg.meta_file));
             }));
         }
 
         drop(tx);
         let mut completed = 0;
 
-        let outcome = loop {
-            let Ok((result, worker_name)) = rx.recv() else {
+        let outcome: Result<_> = loop {
+            let Ok((result, worker_name, meta_file)) = rx.recv() else {
                 break Err("Portfolio aborted unexpectedly.".into());
             };
             completed += 1;
 
             match result {
                 Ok(state) => {
-                    break Ok((state, worker_name));
+                    break Ok((state, worker_name, meta_file));
                 }
                 Err(e) => {
                     info!("{} failed: {:?}", worker_name, e);
@@ -158,7 +159,11 @@ impl Portfolio {
         for handle in handles {
             let _ = handle.join();
         }
-        outcome
+        let (state, worker_name, meta_file) = outcome?;
+        if let Some(path) = meta_file {
+            ReductionMeta::new(&state.global_seq, &state.poly_sizes).write_json(path)?;
+        }
+        Ok((state, worker_name))
     }
 }
 

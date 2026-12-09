@@ -13,41 +13,28 @@ pub struct Polynomial {
 
 impl Polynomial {
     pub fn new() -> Self {
-        Self {
-            terms: BTreeMap::new(),
-        }
+        Self::default()
     }
 
     pub fn from_constant(c: Integer) -> Self {
-        let mut terms = BTreeMap::new();
-        if !c.is_zero() {
-            terms.insert(Term { vars: vec![] }, c);
-        }
-        Self { terms }
+        Self::from_term(Term::new(Vec::new()), c)
     }
 
     pub fn from_var(v: VarId, c: Integer) -> Self {
-        let mut terms = BTreeMap::new();
-        if !c.is_zero() {
-            terms.insert(Term { vars: vec![v] }, c);
-        }
-        Self { terms }
+        Self::from_term(Term::new(vec![v]), c)
     }
 
     pub fn from_vars(vars: Vec<VarId>, c: Integer) -> Self {
-        let mut terms = BTreeMap::new();
-        if !c.is_zero() {
-            terms.insert(Term::new(vars), c);
+        if c.is_zero() {
+            return Self::new();
         }
-        Self { terms }
+        Self::from_term(Term::new(vars), c)
     }
 
     pub fn from_term(t: Term, c: Integer) -> Self {
-        let mut terms = BTreeMap::new();
-        if !c.is_zero() {
-            terms.insert(t, c);
-        }
-        Self { terms }
+        let mut poly = Self::new();
+        poly.insert(t, c);
+        poly
     }
 
     pub fn size(&self) -> usize {
@@ -61,7 +48,7 @@ impl Polynomial {
     pub fn vars(&self) -> Vec<VarId> {
         self.terms
             .keys()
-            .flat_map(|t| t.vars.clone())
+            .flat_map(|term| term.vars().iter().copied())
             .collect::<HashSet<_>>()
             .into_iter()
             .collect()
@@ -110,29 +97,24 @@ impl Polynomial {
     }
 
     pub fn mul_assign(&mut self, rhs: &Polynomial) {
-        if self.is_zero() || rhs.is_zero() {
-            self.terms.clear();
-            return;
+        *self = self.product(rhs);
+    }
+
+    fn product(&self, rhs: &Polynomial) -> Self {
+        if rhs.is_zero() {
+            return Self::new();
         }
-
-        let mut next_map = Polynomial::new();
-        let lhs_map = std::mem::take(&mut self.terms);
-
-        for (t1, c1) in lhs_map.iter() {
-            for (t2, c2) in rhs.terms.iter() {
-                let merged_term = t1.mul(t2);
-                let prod = Integer::from(c1 * c2);
-                next_map.insert(merged_term, prod);
+        let mut product = Self::new();
+        for (t1, c1) in &self.terms {
+            for (t2, c2) in &rhs.terms {
+                product.insert(t1.mul(t2), Integer::from(c1 * c2));
             }
         }
-        self.terms = next_map.terms;
+        product
     }
 
     pub fn divide_by_var(&self, v: &VarId) -> Self {
-        let t = Term {
-            vars: vec![v.clone()],
-        };
-        self.divide_by_term(&t)
+        self.divide_by_term(&Term::new(vec![*v]))
     }
 
     pub fn divide_by_term(&self, t: &Term) -> Self {
@@ -192,7 +174,7 @@ impl Polynomial {
     }
 
     pub fn neg_coeff(&mut self) {
-        for (_, coeff) in self.terms.iter_mut() {
+        for coeff in self.terms.values_mut() {
             *coeff = -std::mem::take(coeff);
         }
     }

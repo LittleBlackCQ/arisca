@@ -1,11 +1,14 @@
 use super::Polynomial;
+use rug::Integer;
 use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 // --- AddAssign ---
 
 impl<'a> AddAssign<&'a Polynomial> for Polynomial {
     fn add_assign(&mut self, rhs: &'a Polynomial) {
-        self.add_assign(rhs.clone());
+        for (term, coefficient) in &rhs.terms {
+            self.insert(term.clone(), coefficient.clone());
+        }
     }
 }
 
@@ -19,7 +22,9 @@ impl AddAssign<Polynomial> for Polynomial {
 
 impl<'a> SubAssign<&'a Polynomial> for Polynomial {
     fn sub_assign(&mut self, rhs: &'a Polynomial) {
-        self.sub_assign(rhs.clone());
+        for (term, coefficient) in &rhs.terms {
+            self.insert(term.clone(), Integer::from(-coefficient));
+        }
     }
 }
 
@@ -48,9 +53,7 @@ impl MulAssign<Polynomial> for Polynomial {
 impl Neg for Polynomial {
     type Output = Polynomial;
     fn neg(mut self) -> Self::Output {
-        for val in self.terms.values_mut() {
-            *val = -std::mem::take(val);
-        }
+        self.neg_coeff();
         self
     }
 }
@@ -58,11 +61,7 @@ impl Neg for Polynomial {
 impl<'a> Neg for &'a Polynomial {
     type Output = Polynomial;
     fn neg(self) -> Polynomial {
-        let mut res = self.clone();
-        for val in res.terms.values_mut() {
-            *val = -std::mem::take(val);
-        }
-        res
+        -self.clone()
     }
 }
 
@@ -166,8 +165,6 @@ impl<'a> Mul<Polynomial> for &'a Polynomial {
 impl<'a, 'b> Mul<&'b Polynomial> for &'a Polynomial {
     type Output = Polynomial;
     fn mul(self, rhs: &'b Polynomial) -> Polynomial {
-        let mut res = self.clone();
-        res *= rhs;
-        res
+        self.product(rhs)
     }
 }

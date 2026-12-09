@@ -2,7 +2,7 @@ pub type VarId = usize;
 
 #[derive(Clone)]
 pub struct Term {
-    pub(super) vars: Vec<VarId>,
+    vars: Vec<VarId>,
 }
 
 impl Term {
@@ -44,13 +44,13 @@ impl Term {
 
         while pi < va.len() && qi < vb.len() {
             if va[pi] < vb[qi] {
-                new_term.push(va[pi].clone());
+                new_term.push(va[pi]);
                 pi += 1;
             } else if va[pi] > vb[qi] {
-                new_term.push(vb[qi].clone());
+                new_term.push(vb[qi]);
                 qi += 1;
             } else {
-                new_term.push(va[pi].clone());
+                new_term.push(va[pi]);
                 pi += 1;
                 qi += 1;
             }

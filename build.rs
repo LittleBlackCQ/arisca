@@ -1,6 +1,4 @@
-extern crate cc;
-
-fn main() -> Result<(), String> {
+fn main() {
     println!("cargo:rerun-if-changed=./aiger");
     cc::Build::new()
         .include("aiger")
@@ -8,5 +6,4 @@ fn main() -> Result<(), String> {
         .opt_level(3)
         .warnings(false)
         .compile("aiger");
-    Ok(())
 }

@@ -25,10 +25,11 @@ impl TopoVar {
                 *in_degree.entry(*u).or_insert(0) += 1;
             }
         }
-        let queue = in_degree
+        let mut queue = in_degree
             .iter()
             .filter_map(|(v, &in_degree)| if in_degree == 0 { Some(*v) } else { None })
-            .collect();
+            .collect::<Vec<_>>();
+        queue.sort_unstable();
         TopoVar {
             adj: Arc::new(adj),
             in_degree,

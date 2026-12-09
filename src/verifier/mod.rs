@@ -189,9 +189,11 @@ pub fn find_ffcc(circuit: &Circuit) -> Vec<Cone> {
         })
         .collect();
 
-    terminals
-        .iter()
-        .map(|&root| {
+    let mut roots = terminals.iter().copied().collect::<Vec<_>>();
+    roots.sort_unstable();
+    roots
+        .into_iter()
+        .map(|root| {
             circuit.get_dfs_cone(root, |&net_id| {
                 let net = circuit.nets_at(net_id);
                 if net_id != root && terminals.contains(&net_id) {

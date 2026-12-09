@@ -1,24 +1,16 @@
-use clap::{Parser, ValueEnum};
+use clap::Parser;
 use env_logger::{Builder, Env, Target};
 use std::path::PathBuf;
 
 use arisca::{
     aiger::{AigerParser, ToAig},
-    circuit::AdderExtractor,
-    circuit::extractor::{GenericExtractor, MajExtractor, Xor3Extractor, XorExtractor},
+    apply_extractions,
+    config::ExtractMode,
     json::ToJson,
 };
 
-#[derive(Clone, ValueEnum)]
-enum ExtractMode {
-    Adder,
-    Xor,
-    Maj,
-    Xor3,
-}
-
 #[derive(Parser)]
-#[command(name = "draw_dot")]
+#[command(name = "extract")]
 struct Config {
     #[arg(value_name = "AIG_FILE")]
     path: PathBuf,
@@ -30,7 +22,7 @@ struct Config {
         use_value_delimiter = true,
         help = "Apply extraction strategy (single) or strategies in sequence (e.g., -e xor,adder,xor3)"
     )]
-    extract: Option<Vec<ExtractMode>>,
+    extract: Vec<ExtractMode>,
 
     #[arg(short, long, value_name = "DOT_FILE")]
     dot_file: Option<PathBuf>,
@@ -46,23 +38,7 @@ fn main() -> Result<(), String> {
     init_logger();
     let args = Config::parse();
 
-    let mut circuit = AigerParser::from_aig(args.path)?;
-
-    // Handle extraction chain (supports single or multiple strategies)
-    if let Some(chain) = args.extract {
-        for mode in chain {
-            match mode {
-                ExtractMode::Adder => {
-                    circuit = AdderExtractor::run(&circuit);
-                }
-                ExtractMode::Xor => {
-                    circuit = GenericExtractor::run(&circuit, XorExtractor);
-                }
-                ExtractMode::Maj => circuit = GenericExtractor::run(&circuit, MajExtractor),
-                ExtractMode::Xor3 => circuit = GenericExtractor::run(&circuit, Xor3Extractor),
-            }
-        }
-    }
+    let circuit = apply_extractions(AigerParser::from_aig(args.path)?, &args.extract);
 
     if let Some(dot_file) = args.dot_file {
         circuit.to_dot(&dot_file, None);

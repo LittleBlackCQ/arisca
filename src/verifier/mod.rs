@@ -343,10 +343,11 @@ pub(crate) fn verify_with_cancel(
             "Beam widths must be positive and anneal-base must be finite and at least 1.".into(),
         );
     }
-    let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
 
+    let spec = ArithmeticSpec::new(cfg.spec_str.as_deref(), cfg.signed)?;
     let start_poly = spec.build_golden(circuit.inputs(), circuit.outputs())?;
-    let modulus = spec.modulus(circuit.outputs());
+    let modulus = cfg.modulus.clone().or_else(|| spec.modulus(circuit.outputs()));
+
     let mut substitutions = HashMap::new();
     for (v, p) in init_poly_map(circuit) {
         substitutions.insert(v, Substitution::Poly(p));
@@ -428,7 +429,7 @@ pub(crate) fn verify_with_cancel(
         simplify: SimplifyState::default(),
     };
 
-    let state = if matches!(cfg.mode, ReductionMode::Beam) {
+    let mut state = if matches!(cfg.mode, ReductionMode::Beam) {
         BeamSearch::new(cfg.max_ratio, &cfg.beam).run(
             &main_ctx,
             main_state,
@@ -445,6 +446,10 @@ pub(crate) fn verify_with_cancel(
         let engine = ReductionEngine::new("MAIN", &main_ctx, main_state, size_limit, &mut reducer);
         engine.run(&mut *main_policy)?
     };
+
+    if let Some(modulus) = &modulus {
+        state.poly.mod_by_const(modulus);
+    }
 
     if let Some(out_path) = &cfg.meta_file {
         ReductionMeta::new(&state.global_seq, &state.poly_sizes).write_json(out_path)?;

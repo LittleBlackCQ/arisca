@@ -61,6 +61,7 @@ fn base_args(cfg: &Config) -> Vec<String> {
                 .as_ref()
                 .map(|path| format!("--meta-file={}", path.to_string_lossy())),
             cfg.spec_str.as_ref().map(|spec| format!("--spec={spec}")),
+            cfg.modulus.as_ref().map(|modulus| format!("--mod={modulus}")),
             cfg.signed.then(|| "--signed".into()),
         ]
         .into_iter()
@@ -87,11 +88,12 @@ impl Portfolio {
                 let mut worker = Config::try_parse_from(base_args.iter().cloned().chain(words))?;
                 if worker.path != cfg.path
                     || worker.spec_str != cfg.spec_str
+                    || worker.modulus != cfg.modulus
                     || worker.signed != cfg.signed
                     || worker.extract != cfg.extract
                 {
                     return Err(
-                        "portfolio workers cannot change path, spec, signed, or extract".into(),
+                        "portfolio workers cannot change path, spec, mod, signed, or extract".into(),
                     );
                 }
                 worker.portfolio = false;

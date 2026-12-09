@@ -430,20 +430,7 @@ impl ArithmeticSpec {
             outputs.len()
         };
 
-        if effective_width == 0 {
-            return None;
-        }
-
-        let is_const_sub = match &self.subtrahend {
-            Some(sub) => matches!(sub, SpecExpr::Const(_)),
-            None => false,
-        };
-
-        if is_const_sub {
-            None
-        } else {
-            Some(Integer::from(1) << effective_width)
-        }
+        (effective_width > 0).then(|| Integer::from(1) << effective_width)
     }
 }
 

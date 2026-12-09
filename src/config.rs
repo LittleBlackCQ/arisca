@@ -1,5 +1,6 @@
 use clap::{Args, Parser, ValueEnum};
 use env_logger::{Builder, Env, Target};
+use rug::Integer;
 use std::fs::File;
 use std::path::PathBuf;
 
@@ -58,6 +59,9 @@ pub struct Config {
     #[arg(short = 's', long = "spec", value_name = "INPUT_SPEC")]
     pub spec_str: Option<String>,
 
+    #[arg(long = "mod", value_parser = parse_modulus)]
+    pub modulus: Option<Integer>,
+
     #[arg(long, help = "Whether the input spec is signed")]
     pub signed: bool,
 
@@ -111,6 +115,14 @@ pub struct Config {
 impl Config {
     pub fn parse_args() -> Self {
         Self::parse()
+    }
+}
+
+
+fn parse_modulus(value: &str) -> Result<Integer, &'static str> {
+    match value.parse::<Integer>() {
+        Ok(modulus) if modulus > 0 => Ok(modulus),
+        _ => Err("modulus must be a positive integer"),
     }
 }
 

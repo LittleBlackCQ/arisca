@@ -47,61 +47,79 @@ impl ReductionPolicy for RandomPolicy {
 
 pub struct LazyGreedyPolicy {
     max_ratio: f64,
-    penalty: HashMap<VarId, u32>,
+    penalty: HashMap<VarId, usize>,
 }
 
 impl ReductionPolicy for LazyGreedyPolicy {
     fn next_action(&mut self, engine: &mut ReductionEngine) -> Result<ReductionAction> {
         let candidates = engine.state.var_domain.candidates();
-        if candidates.len() == 0 {
+        if candidates.is_empty() {
             return Ok(ReductionAction::Stop);
         } else if candidates.len() == 1 {
             return Ok(ReductionAction::Reduce(candidates[0]));
         }
 
         let candidates = self.sort_queue_by_occ_penalty(
-            &candidates,
+            candidates,
             &engine.state.poly,
             &engine.ctx.substitutions,
         );
-        let origin_state = engine.state.clone();
         let current_size = engine.state.poly.size();
+        // if the upper bound already satifies "lazy" condition
+        let growth_ratio = |size: usize| (size as f64 - current_size as f64) / current_size as f64;
+        let (first_var, occurrences) = candidates[0];
+        if current_size > 0
+            && let Some(Substitution::Poly(replacement)) = engine.ctx.substitutions.get(&first_var)
+        {
+            let replacement_size = engine
+                .state
+                .flip_manager
+                .as_ref()
+                .map_or(replacement.size(), |fm| {
+                    fm.normalized_size_bound(&first_var, replacement)
+                });
+            let upper_size = (current_size - occurrences)
+                .saturating_add(occurrences.saturating_mul(replacement_size));
+            if growth_ratio(upper_size) < self.max_ratio {
+                debug_step!(engine.name; progress; "Chosen var", first_var; "Action: Reduce (size bound)");
+                return Ok(ReductionAction::Reduce(first_var));
+            }
+        }
+
         let mut best_candidate: Option<(f64, VarId, ReductionState)> = None;
 
-        for &var in &candidates {
-            if let Err(err) = engine.reduce_var(var) {
-                debug_step!(engine.name; fallback; "Probing failed", var; "Error: {:?}", err);
-                engine.state = origin_state.clone();
-                continue;
-            }
-            let ratio =
-                (engine.state.poly.size() as f64 - current_size as f64) / current_size as f64;
+        for (var, _) in candidates {
+            let candidate = match engine.probe_var(var) {
+                Ok(candidate) => candidate,
+                Err(err) => {
+                    debug_step!(engine.name; fallback; "Probing failed", var; "Error: {:?}", err);
+                    continue;
+                }
+            };
+            let size = candidate.poly.size();
+            let ratio = growth_ratio(size);
             debug_step!(
-                engine.name; probe; "Probing size", engine.state.poly.size();
+                engine.name; probe; "Probing size", size;
                 "Ratio: {:.3}", ratio
             );
             if ratio < self.max_ratio {
-                debug_step!(engine.name; progress; "Chosen var", var; "Action: Skip");
-                return Ok(ReductionAction::Skip);
-            } else {
-                let value = self.penalty.entry(var).or_insert(1);
-                *value = value.saturating_mul(2);
-                match best_candidate {
-                    None => best_candidate = Some((ratio, var, engine.state.clone())),
-                    Some((best_ratio, _, _)) => {
-                        if ratio < best_ratio {
-                            best_candidate = Some((ratio, var, engine.state.clone()));
-                        }
-                    }
-                }
-                engine.state = origin_state.clone();
+                debug_step!(engine.name; progress; "Chosen var", var; "Action: Replace");
+                return Ok(ReductionAction::Replace(candidate));
+            }
+            let value = self.penalty.entry(var).or_insert(1);
+            *value = value.saturating_mul(2);
+            if best_candidate
+                .as_ref()
+                .is_none_or(|(best_ratio, _, _)| ratio < *best_ratio)
+            {
+                best_candidate = Some((ratio, var, candidate));
             }
         }
         if let Some((_, var, state)) = best_candidate {
             debug_step!(engine.name; progress; "Chosen var", var; "Action: Replace");
             return Ok(ReductionAction::Replace(state));
         } else {
-            return Ok(ReductionAction::Reduce(candidates[0]));
+            return Ok(ReductionAction::Reduce(first_var));
         }
     }
 }
@@ -119,24 +137,27 @@ impl LazyGreedyPolicy {
         candidates: &[VarId],
         poly: &Polynomial,
         substitutions: &HashMap<VarId, Substitution>,
-    ) -> Vec<VarId> {
+    ) -> Vec<(VarId, usize)> {
         let mut stats = build_occurrence_stats(candidates, poly);
 
         stats.sort_by_key(|(v, count)| {
-            let sub_size = substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
+            let sub_size = substitutions.get(v).map(|s| s.size()).unwrap_or(0);
             count
                 .saturating_mul(sub_size)
                 .saturating_mul(*self.penalty.entry(*v).or_insert(1))
         });
-        stats.into_iter().map(|(v, _)| v).collect()
+        stats
     }
 }
 
-pub(super) fn build_occurrence_stats(candidates: &[VarId], poly: &Polynomial) -> Vec<(VarId, u32)> {
+pub(super) fn build_occurrence_stats(
+    candidates: &[VarId],
+    poly: &Polynomial,
+) -> Vec<(VarId, usize)> {
     if candidates.is_empty() {
         return Vec::new();
     }
-    let mut stats: Vec<(_, u32)> = candidates.iter().map(|&v| (v, 0)).collect();
+    let mut stats: Vec<_> = candidates.iter().map(|&v| (v, 0)).collect();
     stats.sort_by_key(|(v, _)| *v);
 
     let min_q = stats.first().unwrap().0;

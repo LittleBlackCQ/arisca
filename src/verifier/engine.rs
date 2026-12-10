@@ -4,6 +4,7 @@ use super::{
 };
 use crate::Result;
 use crate::bipoly::{Polynomial, VarId};
+use std::mem;
 
 pub struct ReductionEngine<'a> {
     pub name: String,
@@ -65,6 +66,14 @@ impl<'a> ReductionEngine<'a> {
         }
 
         Ok(())
+    }
+
+    pub fn probe_var(&mut self, var: VarId) -> Result<ReductionState> {
+        let candidate = self.state.clone();
+        let original = mem::replace(&mut self.state, candidate);
+        let result = self.reduce_var(var);
+        let candidate = mem::replace(&mut self.state, original);
+        result.map(|()| candidate)
     }
 
     pub fn run(mut self, policy: &mut dyn ReductionPolicy) -> Result<ReductionState> {

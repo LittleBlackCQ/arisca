@@ -20,6 +20,24 @@ impl FlipManager {
         self.flipped_vars.contains(var)
     }
 
+    pub fn normalized_size_bound(&self, root: &VarId, poly: &Polynomial) -> usize {
+        if self.flipped_vars.is_empty() {
+            return poly.size();
+        }
+
+        let mut size = usize::from(self.is_flip(root));
+        for term in poly.terms().keys() {
+            let mut terms = 1usize;
+            for var in term.vars() {
+                if self.is_flip(var) {
+                    terms = terms.saturating_mul(2);
+                }
+            }
+            size = size.saturating_add(terms);
+        }
+        size
+    }
+
     pub fn greedy_flip(&mut self, poly: &mut Polynomial, vars: &[VarId]) {
         for v in vars {
             if !self.fixed_vars.contains(v) && !self.flipped_vars.contains(v) {

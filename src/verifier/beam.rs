@@ -219,7 +219,7 @@ impl BeamSearch {
             if size_limit.is_some_and(|limit| state.poly.size() > limit) {
                 return Ok(SearchStep::Aborted);
             }
-            match self.probe_candidates(ctx, &state, size_limit, reducer)? {
+            match self.probe_candidates(ctx, state, size_limit, reducer)? {
                 SearchStep::Trivial(next_state) => {
                     state = next_state;
                     *heat = (*heat - COOL_PER_TRIVIAL).max(0.0);
@@ -227,7 +227,7 @@ impl BeamSearch {
                 }
                 SearchStep::Hard(origin, candidates) => {
                     debug_step!(
-                        "BEAM"; event; "Hard state", format!("{}/{}", state.global_seq.len(), state.var_domain.len());
+                        "BEAM"; event; "Hard state", format!("{}/{}", origin.global_seq.len(), origin.var_domain.len());
                         "Current size: {}",
                         origin.poly.size()
                     );
@@ -242,12 +242,12 @@ impl BeamSearch {
     fn probe_candidates(
         &self,
         ctx: &ReductionContext,
-        state: &ReductionState,
+        state: ReductionState,
         size_limit: Option<usize>,
         reducer: &mut dyn PolynomialReducer,
     ) -> Result<SearchStep> {
         if state.var_domain.candidates().is_empty() {
-            return Ok(SearchStep::Terminal(state.clone()));
+            return Ok(SearchStep::Terminal(state));
         }
 
         let current_size = state.poly.size();
@@ -258,12 +258,12 @@ impl BeamSearch {
         );
         let mut occ_stats = build_occurrence_stats(state.var_domain.candidates(), &state.poly);
         occ_stats.sort_by_key(|(v, count)| {
-            let sub_size = ctx.substitutions.get(v).map(|s| s.size()).unwrap_or(0) as u32;
+            let sub_size = ctx.substitutions.get(v).map(|s| s.size()).unwrap_or(0);
             count.saturating_mul(sub_size)
         });
 
         let mut entry = FrontierNode {
-            origin: state.clone(),
+            origin: state,
             pool: Vec::new(),
             heat: 0.0,
         };

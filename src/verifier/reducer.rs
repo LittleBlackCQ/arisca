@@ -1,8 +1,8 @@
 use super::{ReductionContext, ReductionState, rules::Rules, sat::SatLearner};
 use crate::{
     Result,
-    bipoly::{Polynomial, VarId},
-    circuit::{Circuit, Gate, NetLit},
+    bipoly::{Polynomial, Term, VarId},
+    circuit::{Circuit, Cone, Gate, NetLit},
 };
 use std::time::Instant;
 
@@ -26,6 +26,10 @@ impl Default for SimplifyState {
 pub(super) trait PolynomialReducer {
     fn rules(&self) -> &Rules;
 
+    fn normalize(&self, term: Term) -> Option<Term> {
+        self.rules().normalize(term)
+    }
+
     fn apply_rules(&self, state: &mut ReductionState, ctx: &ReductionContext) {
         if state.simplify.applied_rules == self.rules().len() {
             return;
@@ -41,11 +45,8 @@ pub(super) trait PolynomialReducer {
         &mut self,
         state: &mut ReductionState,
         ctx: &ReductionContext,
-        _scope: &str,
-    ) -> Result<()> {
-        self.apply_rules(state, ctx);
-        Ok(())
-    }
+        scope: &str,
+    ) -> Result<()>;
 
     fn substitute(
         &self,
@@ -65,7 +66,7 @@ pub(super) trait PolynomialReducer {
             &var,
             replacement,
             |result, term, coefficient| -> Result<()> {
-                if let Some(term) = self.rules().normalize(term) {
+                if let Some(term) = self.normalize(term) {
                     result.insert(term, coefficient);
                 }
                 visited += 1;
@@ -83,6 +84,44 @@ pub(super) trait PolynomialReducer {
             fm.greedy_flip(&mut state.poly, &new_vars);
         }
         Ok(())
+    }
+}
+
+pub struct ConeReducer<'a> {
+    parent: &'a mut dyn PolynomialReducer,
+    pub local: Rules,
+}
+
+impl<'a> ConeReducer<'a> {
+    pub fn new(parent: &'a mut dyn PolynomialReducer, circuit: &Circuit, cone: &Cone) -> Self {
+        Self {
+            parent,
+            local: Rules::for_cone(circuit, cone),
+        }
+    }
+}
+
+impl PolynomialReducer for ConeReducer<'_> {
+    fn rules(&self) -> &Rules {
+        self.parent.rules()
+    }
+
+    fn normalize(&self, term: Term) -> Option<Term> {
+        self.local
+            .normalize(term)
+            .and_then(|t| self.parent.normalize(t))
+    }
+
+    fn simplify(
+        &mut self,
+        state: &mut ReductionState,
+        ctx: &ReductionContext,
+        scope: &str,
+    ) -> Result<()> {
+        if state.global_seq.is_empty() {
+            self.local.apply(&mut state.poly);
+        }
+        self.parent.simplify(state, ctx, scope)
     }
 }
 

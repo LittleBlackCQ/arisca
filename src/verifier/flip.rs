@@ -20,6 +20,10 @@ impl FlipManager {
         self.flipped_vars.contains(var)
     }
 
+    pub fn fix_vars(&mut self, vars: HashSet<VarId>) {
+        self.fixed_vars.extend(vars);
+    }
+
     pub fn normalized_size_bound(&self, root: &VarId, poly: &Polynomial) -> usize {
         if self.flipped_vars.is_empty() {
             return poly.size();

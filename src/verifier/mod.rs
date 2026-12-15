@@ -15,7 +15,7 @@ use flip::FlipManager;
 use meta::ReductionMeta;
 use policy::{DefaultPolicy, LazyGreedyPolicy, RandomPolicy, ReductionAction, ReductionPolicy};
 pub use reducer::SimplifyState;
-use reducer::{PolynomialReducer, Reducer};
+use reducer::{ConeReducer, PolynomialReducer, Reducer};
 use spec::ArithmeticSpec;
 use topo::{Domain, TopoVar, VarDomain, VecVar};
 
@@ -161,27 +161,30 @@ pub fn init_poly_map(circuit: &Circuit) -> HashMap<VarId, Polynomial> {
 }
 
 pub fn find_ffcc(circuit: &Circuit) -> Vec<Cone> {
+    let outputs: HashSet<_> = circuit.outputs().iter().map(NetLit::net).collect();
+    let mut root_of = vec![None; circuit.nodes().len()];
     let terminals: HashSet<NetId> = circuit
         .nets()
         .iter()
         .enumerate()
+        .rev()
         .filter_map(|(net_id, net)| {
-            if let Some(driver) = net.driver() {
-                if *circuit.nodes_at(driver).gate() != Gate::And {
-                    None
-                } else if net.loads().len() != 1
-                    || circuit
-                        .outputs()
-                        .iter()
-                        .find(|l| l.net() == net_id)
-                        .is_some()
-                    || *circuit.nodes_at(net.loads()[0]).gate() != Gate::And
-                {
-                    Some(net_id)
-                } else {
-                    None
-                }
+            let driver = net.driver()?;
+            if *circuit.nodes_at(driver).gate() != Gate::And {
+                return None;
+            }
+
+            // A shared net stays internal when all its loads belong to the same cone.
+            let loads = net.loads();
+            let root = loads.first().and_then(|&load| root_of[load]);
+            if root.is_none()
+                || outputs.contains(&net_id)
+                || loads.iter().any(|&load| root_of[load] != root)
+            {
+                root_of[driver] = Some(net_id);
+                Some(net_id)
             } else {
+                root_of[driver] = root;
                 None
             }
         })
@@ -228,29 +231,45 @@ fn build_cone_adj(cone: &Cone, ctx: &ReductionContext) -> HashMap<VarId, Vec<Var
 
 fn process_cone(
     cone: &Cone,
-    poly: Polynomial,
+    base_poly: &Polynomial,
     ctx: &ReductionContext,
     size_limit: Option<usize>,
-    external_flip: Option<&mut FlipManager>,
+    parent: Option<&mut ReductionState>,
     reducer: &mut dyn PolynomialReducer,
-    simplify: &SimplifyState,
 ) -> Result<ReductionState> {
+    let (poly, external_flip, simplify) = match parent {
+        Some(state) => (
+            &state.poly,
+            state.flip_manager.as_mut(),
+            state.simplify.clone(),
+        ),
+        None => (base_poly, None, SimplifyState::default()),
+    };
     let run_sub = |dom: Domain, policy: &mut dyn ReductionPolicy| {
+        let mut cone_reducer = ConeReducer::new(reducer, ctx.circuit, cone);
+        let mut flip_manager = external_flip.as_deref().cloned();
+        if let Some(fm) = &mut flip_manager {
+            fm.fix_vars(cone_reducer.local.vars());
+        }
         let state = ReductionState {
-            poly_sizes: vec![poly.size()],
-            poly,
+            poly_sizes: Vec::new(),
+            poly: poly.clone(),
             var_domain: dom,
-            flip_manager: external_flip.as_ref().map(|f| (*f).clone()),
+            flip_manager,
             global_seq: Vec::new(),
-            simplify: simplify.clone(),
+            simplify,
         };
-        let engine = ReductionEngine::new(
+        let mut engine = ReductionEngine::new(
             format!("CONE_{}", cone.root),
             ctx,
             state,
             size_limit,
-            reducer,
+            &mut cone_reducer,
         );
+        if ctx.cfg.delay {
+            engine.apply_reduction(cone.root, base_poly)?;
+        }
+        engine.state.poly_sizes.push(engine.state.poly.size());
         engine.run(policy)
     };
     let topo = TopoVar::new(build_cone_adj(cone, ctx));
@@ -259,7 +278,7 @@ fn process_cone(
     } else {
         &ReductionMode::Heuristic
     };
-    let mut state = match mode {
+    let state = match mode {
         ReductionMode::BFS => run_sub(Domain::Vec(VecVar::new(topo.bfs())), &mut DefaultPolicy)?,
         ReductionMode::DFS => run_sub(Domain::Vec(VecVar::new(topo.dfs())), &mut DefaultPolicy)?,
         ReductionMode::Random => run_sub(Domain::Topo(topo), &mut RandomPolicy)?,
@@ -268,8 +287,8 @@ fn process_cone(
             &mut LazyGreedyPolicy::new(ctx.cfg.max_ratio),
         )?,
     };
-    if let (Some(ext), Some(sub_fm)) = (external_flip, state.flip_manager.take()) {
-        ext.update(&sub_fm);
+    if let (Some(ext), Some(sub_fm)) = (external_flip, &state.flip_manager) {
+        ext.update(sub_fm);
     }
     Ok(state)
 }
@@ -336,21 +355,11 @@ pub(crate) fn verify_with_cancel(
                     .substitutions
                     .insert(root_var, Substitution::Cone(cone, base_p));
             }
-        } else {
-            if let Some(Substitution::Poly(base_p)) = main_ctx.substitutions.remove(&root_var) {
-                let state = process_cone(
-                    &cone,
-                    base_p,
-                    &main_ctx,
-                    size_limit,
-                    None,
-                    &mut reducer,
-                    &SimplifyState::default(),
-                )?;
-                main_ctx
-                    .substitutions
-                    .insert(root_var, Substitution::Poly(state.poly));
-            }
+        } else if let Some(Substitution::Poly(base_p)) = main_ctx.substitutions.get(&root_var) {
+            let state = process_cone(&cone, base_p, &main_ctx, size_limit, None, &mut reducer)?;
+            main_ctx
+                .substitutions
+                .insert(root_var, Substitution::Poly(state.poly));
         }
     }
 

@@ -31,10 +31,10 @@ impl<'a> ReductionEngine<'a> {
         }
     }
 
-    fn apply_reduction(&mut self, var: VarId, gate_poly: Polynomial) -> Result<()> {
+    pub fn apply_reduction(&mut self, var: VarId, gate_poly: &Polynomial) -> Result<()> {
         debug_step!(self.name; step; "Reducing var", var; "Poly size: {}", gate_poly.size());
         self.reducer
-            .substitute(&mut self.state, var, &gate_poly, self.ctx)
+            .substitute(&mut self.state, var, gate_poly, self.ctx)
     }
 
     pub fn reduce_var(&mut self, var: VarId) -> Result<()> {
@@ -43,19 +43,17 @@ impl<'a> ReductionEngine<'a> {
 
         match self.ctx.substitutions.get(&var) {
             Some(Substitution::Poly(p)) => {
-                self.apply_reduction(var, p.clone())?;
+                self.apply_reduction(var, p)?;
                 self.state.poly_sizes.push(self.state.poly.size());
             }
             Some(Substitution::Cone(cone, base_poly)) => {
-                self.apply_reduction(var, base_poly.clone())?;
                 let state = process_cone(
                     cone,
-                    self.state.poly.clone(),
+                    base_poly,
                     self.ctx,
                     self.size_limit,
-                    self.state.flip_manager.as_mut(),
+                    Some(&mut self.state),
                     self.reducer,
-                    &self.state.simplify,
                 )?;
                 self.state.poly = state.poly;
                 self.state.global_seq.extend(state.global_seq);

@@ -1,6 +1,6 @@
 use crate::{
     bipoly::{Polynomial, Term, VarId},
-    circuit::NetLit,
+    circuit::{Circuit, Cone, Gate, NetLit},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(super) struct Rules {
+pub struct Rules {
     by_pivot: HashMap<VarId, Vec<Rule>>,
     count: usize,
 }
@@ -20,6 +20,52 @@ struct Rule {
 }
 
 impl Rules {
+    pub fn for_cone(circuit: &Circuit, cone: &Cone) -> Self {
+        let mut rules = Self::default();
+        let mut conflicts = HashMap::new();
+        for &v in &cone.inputs {
+            let Some(id) = circuit.nets_at(v).driver() else {
+                continue;
+            };
+            let ha = circuit.nodes_at(id);
+            if *ha.gate() == Gate::HalfAdder
+                && let [a, b] = ha.outputs()[..]
+                && v == a
+                && cone.inputs.contains(&b)
+            {
+                conflicts.insert(a, vec![b]);
+                conflicts.insert(b, vec![a]);
+            }
+        }
+
+        // ab = 0 and x = ac imply xb = 0. Only propagate the first endpoint.
+        for &id in &cone.nodes {
+            let node = circuit.nodes_at(id);
+            let x = node.outputs()[0];
+            if x == cone.root {
+                continue;
+            }
+            let mut inherited: Vec<_> = node
+                .inputs()
+                .iter()
+                .filter(|lit| !lit.negative())
+                .filter_map(|lit| conflicts.get(&lit.net()))
+                .flatten()
+                .copied()
+                .collect();
+            if inherited.is_empty() {
+                continue;
+            }
+            inherited.sort_unstable();
+            inherited.dedup();
+            for &b in &inherited {
+                rules.add(&[NetLit::from_positive(x), NetLit::from_positive(b)]);
+            }
+            conflicts.insert(x, inherited);
+        }
+        rules
+    }
+
     pub fn add(&mut self, core: &[NetLit]) {
         let mut negative = core.iter().filter(|lit| lit.negative());
         let remove = negative.next().map(|lit| lit.net());

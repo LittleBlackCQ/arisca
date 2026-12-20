@@ -1,12 +1,8 @@
 workers = [
     "-m heuristic",
-    "-m heuristic --flip",
-    "-m heuristic --max-ratio 0.1 --flip",
     "-m bfs",
     "-m dfs",
-    "-m heuristic --delay",
-    "-m heuristic --delay --flip",
-    "-m beam --delay",
+    "-m heuristic --flip",
     "-m heuristic --delay --sat",
-    "-m beam --delay --sat",
+    "-m beam --flip --max-ratio 0.1 --expansion-width 3 --frontier-width 3 --rollout-steps 0 --anneal-base 1.0",
 ]

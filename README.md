@@ -3,7 +3,7 @@
 <p>
 <strong>Formal Verification for Arithmetic Circuits via Symbolic Computer Algebra</strong>
 </p>
-<img src="assets/logo.png" width="90%" alt="Arisca Banner">
+<img src="assets/logo.png" width="95%" alt="Arisca Banner">
 
 </div>
 Arisca is a formal verification tool designed to rigorously prove the correctness of arithmetic circuit units. It employs Symbolic Computer Algebra (SCA) and polynomial elimination techniques to mathematically verify that a gate-level circuit implementation matches its arithmetic specification.
@@ -22,95 +22,134 @@ git submodule update --init --recursive
 cargo build --release
 ```
 
-## 🚀 Usage
-Arisca processes AIGER (.aig) files.
+## Usage
 
-```bash
-cargo run --release --bin arisca <AIG_FILE> [OPTIONS]
-```
+Arisca reads AIGER `.aig` files. For Verilog and other formats, convert the netlist to AIGER first, for example with Yosys.
 
-### Default
+After `cargo build --release`, run the binary directly:
 
-When no `--spec` is given, Arisca assumes the circuit is a **multiplier**: it splits the input bits into two equal-width halves (e.g. a 128-input-bit circuit becomes 64×64), interprets both as unsigned integers, and checks that the full output (no truncation) equals their product.
+~~~bash
+target/release/arisca examples/multiplier_simple.aig
+~~~
 
-```bash
-cargo run --release --bin arisca examples/multiplier_simple.aig
-```
+Without `--spec`, Arisca checks an unsigned multiplier:
 
-Use `--mode beam` for beam search, and add `--sat` to learn simplification
-rules during rewriting. SAT learning can be combined with any reduction mode,
-but cannot be combined with `--flip`.
+- input bits are split into two equal-width operands;
+- a 128-bit input is treated as 64 × 64;
+- the full output must equal the product, without truncation.
 
-```bash
-cargo run --release --bin arisca examples/multiplier_simple.aig \
-  --mode beam --delay --sat --expansion-width 2 --frontier-width 2 --rollout-steps 2
-```
+You can also run the same example through Cargo:
 
-Beam candidates share learned rules and SAT caches. SAT learning runs as
-selected states advance and within delayed cones, including cones evaluated
-during probes. New rules update pending candidates before they are scored.
-Each candidate keeps its own growth threshold. `--size-limit` bounds polynomial size in beam
-search and portfolio workers.
+~~~bash
+cargo run --release --bin arisca -- examples/multiplier_simple.aig
+~~~
 
-With `--portfolio`, `portfolio.toml` selects each worker's mode and optional
-`--sat`, `--delay`, and `--flip` flags independently. The default portfolio
-includes heuristic, beam, and SAT-enabled workers.
+### Common options
 
-### Specifying the arithmetic function with `--spec`
+| Option | Purpose |
+|--------|---------|
+| `--spec` | Checks a custom arithmetic specification. |
+| `--mode` | Selects `heuristic` (default), `bfs`, `dfs`, `random`, or `beam`. |
+| `--delay` | Delays expansion of AND cones. |
+| `--flip` | Enables signal-phase optimization. |
+| `--sat` | Learns simplification rules with SAT. |
+| `--size-limit` | Limits polynomial size in beam search and portfolio workers. |
+| `--portfolio` | Runs multiple configurations in parallel. |
 
-The `--spec` flag describes how input bits are grouped into variables and what arithmetic relationship the circuit should satisfy.
+**Note:** `--sat` works with every selection mode, but cannot be combined with `--flip`.
 
-#### Spec syntax
+### Portfolio mode
+
+~~~bash
+target/release/arisca examples/multiplier_simple.aig --portfolio
+~~~
+
+Portfolio workers are configured in `portfolio.toml`. Each worker can set its own mode and optional `--sat`, `--delay`, and `--flip` flags.
+
+The default portfolio includes heuristic, beam-search, and SAT-enabled workers. Arisca returns the first completed result and stops the other workers.
+
+## Custom specifications
+
+Use `--spec` for rectangular multipliers, adders, MACs, dot products, and other arithmetic relations.
+
+### Multiplier with truncated output
+
+~~~bash
+# 63 × 65 multiplier with a 120-bit output
+target/release/arisca examples/multiplier_truncated.aig \
+  --spec "[63]*[65]"
+~~~
+
+The output is checked modulo `2^120`.
+
+### Adder with carry-in
+
+~~~bash
+# carry-in + two 256-bit operands
+target/release/arisca examples/adder.aig \
+  --spec "[1]+[256]+[256]"
+~~~
+
+### Multiply–accumulate
+
+~~~bash
+# 63 × 65 product plus a 128-bit addend
+target/release/arisca examples/mac.aig \
+  --spec "[63]*[65]+[128]"
+~~~
+
+### Specification syntax
+
+Specs use unsigned bit-vector slices.
 
 | Syntax | Meaning |
 |--------|---------|
-| `[n]` | An unsigned variable of width n bits. Offsets auto-increment. |
-| `[n:i]` | A variable of width n bits, starting at bit index i. |
-| `o[n]` / `o[n:i]` | Same, but for **output** bits (used with `=`). |
-| `+` | Addition |
-| `-` | Subtraction (binary). Also works as unary negation (e.g. `-[n]`). |
-| `*` | Multiplication |
-| `(` `)` | Grouping |
-| `=` | Equation: golden polynomial = **left − right** |
+| `[n]` | `n`-bit input operand; offset assigned automatically. |
+| `[n:i]` | `n`-bit input operand starting at bit `i`. |
+| `o[n]` | `n`-bit output operand; offset assigned automatically. |
+| `o[n:i]` | `n`-bit output operand starting at bit `i`. |
+| `+`, `-`, `*` | Addition, subtraction, and multiplication. `-` also supports unary negation. |
+| `(` and `)` | Grouping. |
+| `=` | Equation between two arithmetic expressions. |
 
-Input bits are consumed left-to-right as `[n]` variables appear in the spec. Offsets can be explicit (`[n:i]`) or implicit (auto-increment from 0).
+Offsets start at zero and auto-increment from left to right. Inputs and outputs use separate offsets.
 
-#### Examples
+An expression without `=` is checked against the circuit output. Use `=` when the specification also refers to output operands.
 
-**63×65-bit multiplier with truncated 120-bit output**
-```bash
-cargo run --release --bin arisca examples/multiplier_truncated.aig \
-  --spec "[63]*[65]"
-```
-The output is checked modulo `2^120`, matching the circuit's truncated output width.
+### Divider
 
-**256-bit adder with carry-in**
-```bash
-cargo run --release --bin arisca examples/adder.aig \
-  --spec "[1]+[256]+[256]"
-```
-
-**63×65-bit multiply-accumulate with 128-bit addend**
-```bash
-cargo run --release --bin arisca examples/mac.aig \
-  --spec "[63]*[65]+[128]"
-```
-
-**Dot product of two length-16 vectors of 8-bit elements**
-```bash
-cargo run --release --bin arisca examples/dotproduct.aig \
-  --spec "[8:0]*[8:128]+[8:8]*[8:136]+[8:16]*[8:144]+[8:24]*[8:152]+[8:32]*[8:160]+[8:40]*[8:168]+[8:48]*[8:176]+[8:56]*[8:184]+[8:64]*[8:192]+[8:72]*[8:200]+[8:80]*[8:208]+[8:88]*[8:216]+[8:96]*[8:224]+[8:104]*[8:232]+[8:112]*[8:240]+[8:120]*[8:248]"
-```
-Explicit offsets are used to interleave elements from the two vectors.
-
-**5-bit divider (equation style)**
-```bash
-cargo run --release --bin arisca examples/divider.aig \
+~~~bash
+target/release/arisca examples/divider.aig \
   --spec "[5] = o[5]*[5] + o[5]"
-```
-When inputs and outputs are entangled (e.g. dividend = quotient × divisor + remainder), use `=` to write the full equation. Here:
-- Left of `=`: `[5]` — the dividend (input variable)
-- Right of `=`: `o[5]*[5] + o[5]` — quotient (output) × divisor (input) + remainder (output)
+~~~
+
+This checks:
+
+~~~text
+dividend = quotient × divisor + remainder
+~~~
+
+The operands are assigned as follows:
+
+- `[5]` on the left: dividend;
+- first `o[5]`: quotient;
+- `[5]` on the right: divisor;
+- second `o[5]`: remainder.
+
+### Dot product with explicit offsets
+
+Use explicit offsets when input operands are interleaved:
+
+~~~bash
+SPEC="[8:0]*[8:128]+[8:8]*[8:136]+[8:16]*[8:144]+[8:24]*[8:152]"
+SPEC+="[8:32]*[8:160]+[8:40]*[8:168]+[8:48]*[8:176]+[8:56]*[8:184]"
+SPEC+="[8:64]*[8:192]+[8:72]*[8:200]+[8:80]*[8:208]+[8:88]*[8:216]"
+SPEC+="[8:96]*[8:224]+[8:104]*[8:232]+[8:112]*[8:240]+[8:120]*[8:248]"
+
+target/release/arisca examples/dotproduct.aig --spec "$SPEC"
+~~~
+
+This example checks the dot product of two length-16 vectors with 8-bit elements. 
 
 ## 🧪 Running tests
 
